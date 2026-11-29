@@ -57,6 +57,59 @@ onUnmounted(() => {
   escStack.pop('full-editor')
 })
 
+/** S2 文件栏：新建文件 */
+const newFileOpen = ref(false)
+const newFileName = ref('')
+/** 待删除文件（确认后删除） */
+const delFile = ref<string | null>(null)
+
+async function switchFile(name: string) {
+  if (name === activeFile.value) return
+  if (dirty.value) {
+    const ok = window.confirm('当前文件有未保存修改，切换将丢弃，继续？')
+    if (!ok) return
+  }
+  activeFile.value = name
+  const d = store.detail
+  const f = d?.files.find((x) => x.name === name)
+  text.value = f?.content ?? ''
+  savedText.value = text.value
+}
+
+async function createFile() {
+  const name = newFileName.value.trim()
+  if (!name || !store.detail) return
+  const { ipc } = await import('@ck/kernel')
+  await ipc('skill', 'save_file', { dir: store.detail.dir, name, content: '' })
+  await store.openDetail(store.detail.id)
+  newFileName.value = ''
+  newFileOpen.value = false
+  await switchFile(name)
+}
+
+async function confirmDeleteFile(name: string) {
+  if (!window.confirm(`删除文件「${name}」？删除前会自动整目录备份。`)) return
+  delFile.value = name
+  await deleteFile()
+}
+
+async function deleteFile() {
+  const name = delFile.value
+  const d = store.detail
+  delFile.value = null
+  if (!name || !d) return
+  if (!window.confirm(`删除文件「${name}」？删除前会自动整目录备份。`)) return
+  const { ipc } = await import('@ck/kernel')
+  await ipc('skill', 'file_delete', { dir: d.dir, name })
+  await store.openDetail(d.id)
+  if (activeFile.value === name) {
+    activeFile.value = 'SKILL.md'
+    const f = store.detail?.files.find((x) => x.name === 'SKILL.md')
+    text.value = f?.content ?? ''
+    savedText.value = text.value
+  }
+}
+
 async function save() {
   const d = store.detail
   if (!d) return
@@ -110,6 +163,41 @@ async function leaveEditor() {
       </button>
     </div>
 
+    <div class="editor-body">
+      <!-- S2 文件栏 -->
+      <aside class="filetree">
+        <div class="ft-head">
+          <span>文件</span>
+          <button class="ft-add" type="button" title="新建文件" @click="newFileOpen = !newFileOpen">＋</button>
+        </div>
+        <div v-if="newFileOpen" class="ft-new">
+          <input
+            v-model="newFileName"
+            class="ft-input"
+            placeholder="scripts/run.sh"
+            @keydown.enter="createFile"
+          />
+        </div>
+        <button
+          v-for="f in store.detail?.files ?? []"
+          :key="f.name"
+          class="ft-item"
+          :class="{ active: f.name === activeFile }"
+          type="button"
+          @click="switchFile(f.name)"
+        >
+          <span class="ft-name">{{ f.name }}</span>
+          <span
+            v-if="f.name.toUpperCase() !== 'SKILL.MD'"
+            class="ft-del"
+            title="删除文件"
+            @click.stop="confirmDeleteFile(f.name)"
+          >
+            ✕
+          </span>
+        </button>
+      </aside>
+
     <div class="split" :class="{ 'preview-mode': preview }">
       <textarea
         v-model="text"
@@ -118,6 +206,7 @@ async function leaveEditor() {
         placeholder="在此编辑 SKILL.md"
       />
       <div v-if="preview" class="preview md-preview" v-html="previewHtml" />
+    </div>
     </div>
 
   </div>
@@ -143,6 +232,90 @@ async function leaveEditor() {
   height: 100%;
   font-size: 12px;
   color: var(--ck-on-surface-3);
+}
+.editor-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.filetree {
+  width: 200px;
+  flex: none;
+  border-right: 1px solid var(--ck-line);
+  background: var(--ck-panel-sunken);
+  display: flex;
+  flex-direction: column;
+  padding: 8px;
+  gap: 2px;
+  overflow-y: auto;
+}
+.ft-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--ck-on-surface-3);
+  padding: 0 6px 6px;
+}
+.ft-add {
+  border: none;
+  background: transparent;
+  color: var(--ck-on-surface-2);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+}
+.ft-new {
+  padding: 0 2px 4px;
+}
+.ft-input {
+  width: 100%;
+  height: 26px;
+  border: 1px solid var(--ck-line);
+  border-radius: var(--ck-radius-s);
+  background: var(--ck-panel);
+  color: var(--ck-on-surface);
+  padding: 0 8px;
+  font-size: 11px;
+  font-family: var(--ck-mono);
+  outline: none;
+}
+.ft-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--ck-radius-s);
+  background: transparent;
+  color: var(--ck-on-surface-2);
+  font-size: 11px;
+  font-family: var(--ck-mono);
+  cursor: pointer;
+  text-align: left;
+}
+.ft-item:hover {
+  background: var(--ck-panel);
+}
+.ft-item.active {
+  background: var(--ck-accent-soft);
+  color: var(--ck-accent);
+}
+.ft-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ft-del {
+  flex: none;
+  color: var(--ck-on-surface-3);
+  font-size: 10px;
+}
+.ft-del:hover {
+  color: var(--ck-danger);
 }
 .editor-page {
   display: flex;

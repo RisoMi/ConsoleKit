@@ -13,7 +13,8 @@ const router = useRouter()
 const route = useRoute()
 const store = useCommandStore()
 
-const categories = ['全部', '构建', '测试', '部署', '脚本'] as const
+/** 分类 pill：全部 + 后端分类表（可增删改） */
+const categories = computed(() => ['全部', ...store.categories.map((c) => c.name)])
 const activeCategory = ref<string>('全部')
 const query = ref('')
 const selectedId = ref<number | null>(null)
@@ -83,26 +84,28 @@ async function deleteEnv(id: number) {
 const catOpen = ref(false)
 const catRename = ref<{ from: string; to: string } | null>(null)
 
-/** 分类管理列表（distinct 分类 + 条数） */
-const catManageList = computed(() => {
-  const map = new Map<string, number>()
-  for (const it of store.items) {
-    const c = it.category ?? ''
-    map.set(c, (map.get(c) ?? 0) + 1)
-  }
-  return [...map.entries()]
-    .map(([name, count]) => ({ name, count }))
-    .sort((a, b) => b.count - a.count)
-})
+const newCatName = ref('')
+
+async function addCategory() {
+  const name = newCatName.value.trim()
+  if (!name) return
+  await store.catSave({ name })
+  newCatName.value = ''
+}
+
+async function removeCategory(name: string) {
+  await store.catDelete(name)
+}
 
 async function doCatRename() {
   if (!catRename.value) return
   const to = catRename.value.to.trim()
-  if (to === catRename.value.from) {
+  if (!to || to === catRename.value.from) {
     catRename.value = null
     return
   }
-  await store.categoryRename(catRename.value.from, to || null)
+  const target = store.categories.find((c) => c.name === catRename.value?.from)
+  await store.catSave({ id: target?.id, name: to, from: catRename.value.from })
   catRename.value = null
 }
 const paramValues = ref<Record<string, string>>({})
@@ -148,23 +151,36 @@ function select(item: CommandRow) {
   editing.value = false
 }
 
+/**
+ * C2 运行 = 打开**应用内终端**（PTY 会话，R-02 页面），不是系统终端。
+ * 有参数时先进表单（brief：防盲跑），表单里保存后再从详情运行。
+ */
 async function runSelected() {
   if (!selected.value) return
   const hasParams = store.paramsOf(selected.value).length > 0
   if (hasParams) {
     editing.value = false
-    // 有参数 → 先进表单态（brief：防盲跑）
     openEditor(selected.value)
     return
   }
-  await store.run(selected.value)
+  await runInTerminal()
 }
 
-/** PTY 会话运行并跳转终端（R-02） */
+/** 应用内终端运行并跳转（默认路径） */
 async function runInTerminal() {
   if (!selected.value) return
   const runId = await store.run(selected.value, undefined, true)
   void router.push({ path: '/command/terminal', query: { runId: String(runId) } })
+}
+
+/** 用户可选：改用系统终端打开 */
+async function runInSystemTerminal() {
+  if (!selected.value) return
+  try {
+    await store.runExternal(selected.value.id)
+  } catch (e) {
+    alert(String(e))
+  }
 }
 
 async function batchRun() {
@@ -435,9 +451,11 @@ function fmtTime(ms: number | null): string {
           <div class="spacer2" />
           <div class="actions">
             <button class="btn primary wide" type="button" @click="runSelected">
-              ▶ 运行
+              ▶ 运行（应用内终端）
             </button>
-            <button class="btn ghost" type="button" @click="runInTerminal">终端</button>
+            <button class="btn ghost" type="button" @click="runInSystemTerminal" title="用系统终端打开">
+              系统终端
+            </button>
           </div>
         </template>
 
@@ -494,19 +512,30 @@ function fmtTime(ms: number | null): string {
             <span class="spacer" />
             <button class="mini" type="button" @click="catOpen = false; catRename = null">关闭</button>
           </div>
-          <div v-for="c in catManageList" :key="c.name" class="mgr-row">
+          <!-- 新增分类 -->
+          <div class="cat-new">
+            <input v-model="newCatName" class="mgr-input" placeholder="新分类名称" @keydown.enter="addCategory" />
+            <button class="btn primary" type="button" :disabled="!newCatName.trim()" @click="addCategory">
+              添加
+            </button>
+          </div>
+
+          <!-- 分类列表（默认四类同样可改名/删除） -->
+          <div v-for="c in store.categories" :key="c.id" class="mgr-row">
             <template v-if="catRename && catRename.from === c.name">
-              <input v-model="catRename.to" class="mgr-input" placeholder="留空 = 清空分类" @keydown.enter="doCatRename" />
+              <input v-model="catRename.to" class="mgr-input" @keydown.enter="doCatRename" />
               <button class="mini" type="button" @click="doCatRename">保存</button>
               <button class="mini" type="button" @click="catRename = null">取消</button>
             </template>
             <template v-else>
-              <span class="mgr-name">{{ c.name || '（未分类）' }}</span>
+              <span class="mgr-name">{{ c.name }}</span>
               <span class="mgr-count">{{ c.count }} 条</span>
-              <button class="mini" type="button" @click="catRename = { from: c.name, to: c.name }">重命名</button>
+              <button class="mini" type="button" @click="catRename = { from: c.name, to: c.name }">改名</button>
+              <button class="mini danger" type="button" @click="removeCategory(c.name)">删除</button>
             </template>
           </div>
-          <div class="hint">分类写在各命令上，重命名会批量改写；留空保存 = 清空该分类。</div>
+          <div v-if="store.categories.length === 0" class="hint">还没有分类，在上方添加。</div>
+          <div class="hint">删除分类不会删除命令，命令会回到「未分类」。</div>
         </div>
       </div>
     </Teleport>

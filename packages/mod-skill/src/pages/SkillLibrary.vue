@@ -102,7 +102,7 @@ const checked = ref<string[]>([])
 
 /** S7 右键菜单（技能）：分类▸ / 标记 / 删除 */
 const ctxMenu = ref<{ x: number; y: number; skill: AggregatedSkill } | null>(null)
-const ctxSub = ref<'category' | null>(null)
+const ctxSub = ref<'category' | 'mark' | null>(null)
 
 function openCtxMenu(e: MouseEvent, skill: AggregatedSkill) {
   ctxMenu.value = {
@@ -143,6 +143,26 @@ function ctxDelete() {
 
 /** S2-S4 管理弹窗：来源 / 分类 / 标记 */
 const mgr = ref<'source' | 'category' | 'mark' | null>(null)
+/** S3 新建标记草稿（名称 + 颜色） */
+const markDraft = ref({ name: '', color: '#5B6B7C' })
+const MARK_COLORS = ['#5B6B7C', '#D64545', '#DE8B2E', '#1F9D62', '#2C8FD6', '#7A63CF', '#C2477F']
+
+async function addMark() {
+  const name = markDraft.value.name.trim()
+  if (!name) return
+  await store.markSave({ name, color: markDraft.value.color })
+  markDraft.value = { name: '', color: '#5B6B7C' }
+}
+
+/** 右键菜单里的标记勾选切换（作用于该技能全部安装点） */
+async function ctxToggleMarkById(markId: number) {
+  const skill = ctxMenu.value?.skill
+  if (!skill) return
+  const on = !(skill.markIds ?? []).includes(markId)
+  await store.markAssign(skill.installIds, markId, on)
+  const fresh = store.aggregated.find((x) => x.id === skill.id)
+  if (fresh) ctxMenu.value = { ...ctxMenu.value!, skill: fresh }
+}
 /** 分类重命名输入 */
 const renamingCat = ref<{ from: string; to: string } | null>(null)
 
@@ -418,6 +438,18 @@ watch(
           </button>
           <button class="nav-item" :class="{ active: store.markFilter === 'fav' }" type="button" @click="store.markFilter = 'fav'">
             ★ 已收藏
+          </button>
+          <button
+            v-for="m in store.marks"
+            :key="m.id"
+            class="nav-item"
+            :class="{ active: store.markFilter === String(m.id) }"
+            type="button"
+            @click="store.markFilter = String(m.id)"
+          >
+            <span class="mark-dot" :style="{ background: m.color }" />
+            <span class="nav-name">{{ m.name }}</span>
+            <span class="nav-count">{{ m.count }}</span>
           </button>
           <button class="nav-mgr" type="button" @click="mgr = 'mark'">标记管理</button>
         </template>
@@ -721,9 +753,33 @@ watch(
               <button class="ctx-item muted" type="button" @click.stop="ctxSetCategory('未分类')">设为未分类</button>
             </div>
           </div>
-          <button class="ctx-item" type="button" @click="ctxToggleMark">
-            {{ ctxMenu.skill.favorite ? '取消标记' : '★ 标记' }}
-          </button>
+          <div class="ctx-row">
+            <button
+              class="ctx-item has-sub"
+              :class="{ open: ctxSub === 'mark' }"
+              type="button"
+              @click.stop="ctxSub = ctxSub === 'mark' ? null : 'mark'"
+            >
+              标记<span class="sub-arrow">▸</span>
+            </button>
+            <div v-if="ctxSub === 'mark'" class="ctx-submenu">
+              <button class="ctx-item" type="button" @click.stop="ctxToggleMark">
+                {{ ctxMenu.skill.favorite ? '取消收藏' : '★ 收藏' }}
+              </button>
+              <button
+                v-for="m in store.marks"
+                :key="m.id"
+                class="ctx-item"
+                :class="{ on: (ctxMenu.skill.markIds ?? []).includes(m.id) }"
+                type="button"
+                @click.stop="ctxToggleMarkById(m.id)"
+              >
+                <span class="mark-dot" :style="{ background: m.color }" />{{ m.name }}
+                <span v-if="(ctxMenu.skill.markIds ?? []).includes(m.id)" class="tick">✓</span>
+              </button>
+              <div v-if="store.marks.length === 0" class="ctx-empty">在「标记管理」里新建标记</div>
+            </div>
+          </div>
           <button class="ctx-item danger" type="button" @click="ctxDelete">删除…</button>
         </div>
       </div>
@@ -768,14 +824,41 @@ watch(
             <div class="hint">分类来自技能元数据（meta.category），重命名会批量改写该分类下全部技能。</div>
           </template>
 
-          <!-- 标记 -->
+          <!-- 标记：新增（名称 + 颜色）+ 列表 -->
           <template v-else>
+            <div class="mgr-row">
+              <input v-model="markDraft.name" class="mgr-input" placeholder="新标记名称" @keydown.enter="addMark" />
+              <div class="color-dots">
+                <button
+                  v-for="c in MARK_COLORS"
+                  :key="c"
+                  class="color-dot"
+                  :class="{ on: markDraft.color === c }"
+                  type="button"
+                  :style="{ background: c }"
+                  @click="markDraft.color = c"
+                />
+              </div>
+              <button class="btn primary" type="button" :disabled="!markDraft.name.trim()" @click="addMark">
+                添加
+              </button>
+            </div>
+
+            <div v-for="m in store.marks" :key="m.id" class="mgr-row">
+              <span class="mark-dot" :style="{ background: m.color }" />
+              <span class="mgr-name">{{ m.name }}</span>
+              <span class="mgr-count">{{ m.count }} 个技能</span>
+              <button class="mini danger" type="button" @click="store.markDelete(m.id)">删除</button>
+            </div>
+            <div v-if="store.marks.length === 0" class="hint">还没有自定义标记，在上方输入名称并选颜色添加。</div>
+
+            <div class="section-label">内置收藏</div>
             <div v-for="sk in markedSkills" :key="sk.id" class="mgr-row">
               <span class="mgr-name">★ {{ sk.name }}</span>
               <span class="mgr-count">{{ sk.installCount }} 处安装</span>
-              <button class="mini" type="button" @click="store.toggleFavorite(sk.id, false)">取消标记</button>
+              <button class="mini" type="button" @click="store.toggleFavorite(sk.id, false)">取消收藏</button>
             </div>
-            <div v-if="markedSkills.length === 0" class="hint">还没有标记的技能。</div>
+            <div v-if="markedSkills.length === 0" class="hint">还没有收藏的技能。</div>
           </template>
         </div>
       </div>
@@ -823,7 +906,8 @@ watch(
 /* S8 卡片视图 */
 .cardgrid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(0, 1fr));
+  /* ⚠ 不能写 minmax(0,1fr)：auto-fill 无法据此确定列数，会全部堆成一列 */
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
   grid-auto-rows: 118px;
   gap: 12px;
   align-content: start;
@@ -945,6 +1029,46 @@ watch(
 .nav-mgr:hover {
   color: var(--ck-accent);
   border-color: var(--ck-accent);
+}
+/* 标记色点 */
+.mark-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 4px;
+  flex: none;
+  display: inline-block;
+  margin-right: 6px;
+}
+.color-dots {
+  display: flex;
+  gap: 4px;
+  flex: none;
+}
+.color-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 8px;
+  border: 2px solid transparent;
+  cursor: pointer;
+  padding: 0;
+}
+.color-dot.on {
+  border-color: var(--ck-on-surface);
+}
+.tick {
+  margin-left: auto;
+  color: var(--ck-accent);
+}
+.section-label {
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--ck-on-surface-3);
+}
+.ctx-empty {
+  padding: 6px 10px;
+  font-size: 11px;
+  color: var(--ck-on-surface-3);
+  white-space: nowrap;
 }
 /* 管理弹窗 */
 .mgr-dialog {

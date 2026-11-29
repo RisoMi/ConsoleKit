@@ -17,6 +17,12 @@ export interface CommandRow {
   envProfileId: number | null
 }
 
+export interface CmdCategory {
+  id: number
+  name: string
+  count: number
+}
+
 export interface EnvProfile {
   id: number
   name: string
@@ -77,6 +83,7 @@ export const useCommandStore = defineStore('command', {
   state: () => ({
     items: [] as CommandRow[],
     envProfiles: [] as EnvProfile[],
+    categories: [] as CmdCategory[],
     runs: [] as RunRow[],
     /** runId → 输出行（事件流累积，PTY 行已清洗 ANSI） */
     outputs: {} as Record<number, string[]>,
@@ -131,6 +138,7 @@ export const useCommandStore = defineStore('command', {
       try {
         const data = await ipc<ListPayload>('command', 'list')
       this.envProfiles = data.envProfiles ?? []
+      await this.loadCategories()
         this.items = data.items
         this.runs = data.runs
       } catch {
@@ -161,6 +169,27 @@ export const useCommandStore = defineStore('command', {
 
     /** 无参数命令由列表行直接跑（brief C-01）；pty=true 开伪终端会话（R-02） */
     /** 环境配置保存（id 有则更新），vars 传对象 */
+    async loadCategories() {
+      const r = await ipc<{ categories: CmdCategory[] }>('command', 'cat_list')
+      this.categories = r.categories ?? []
+    },
+
+    /** 分类新增 / 改名（改名会批量改写命令上的 category） */
+    async catSave(payload: { id?: number; name: string; from?: string }) {
+      await ipc('command', 'cat_save', payload as unknown as Record<string, unknown>)
+      await this.load()
+    },
+
+    async catDelete(name: string) {
+      await ipc('command', 'cat_delete', { name })
+      await this.load()
+    },
+
+    /** 用系统终端打开该命令（用户可选） */
+    async runExternal(id: number, params?: Record<string, string>) {
+      await ipc('command', 'run_external', { id, params })
+    },
+
     async envSave(payload: { id?: number; name: string; vars: Record<string, string> }) {
       await ipc('command', 'env_save', payload as unknown as Record<string, unknown>)
       await this.load()

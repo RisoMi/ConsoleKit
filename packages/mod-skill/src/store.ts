@@ -28,9 +28,18 @@ export interface IndexRow {
   category: string
 }
 
+export interface SkillMark {
+  id: number
+  name: string
+  color: string
+  count: number
+}
+
 export interface AggregatedSkill extends IndexRow {
   installCount: number
   installIds: string[]
+  /** 该技能命中的自定义标记 id（list 聚合时填充） */
+  markIds?: number[]
 }
 
 export interface SkillDetail {
@@ -89,7 +98,10 @@ export const useSkillStore = defineStore('skill', {
     query: '',
     sourceFilter: 'all',
     categoryFilter: 'all',
-    markFilter: 'all',
+    markFilter: 'all' as string,
+    marks: [] as SkillMark[],
+    /** skill id → 标记 id 列表（list 返回） */
+    markLinks: {} as Record<string, number[]>,
     showHidden: false,
     sort: 'updated' as 'updated' | 'name' | 'installs',
 
@@ -122,7 +134,13 @@ export const useSkillStore = defineStore('skill', {
           return b.updatedAt - a.updatedAt
         })
         const primary = sorted[0]
-        list.push({ ...primary, installCount: items.length, installIds: items.map((i) => i.id) })
+        const markIds = items.flatMap((i) => state.markLinks[i.id] ?? [])
+        list.push({
+          ...primary,
+          installCount: items.length,
+          installIds: items.map((i) => i.id),
+          markIds: [...new Set(markIds)],
+        })
       }
       return list
     },
@@ -165,7 +183,13 @@ export const useSkillStore = defineStore('skill', {
       } else if (state.navTab === 'category' && state.categoryFilter !== 'all') {
         list = list.filter((s) => s.category === state.categoryFilter)
       } else if (state.navTab === 'mark' && state.markFilter !== 'all') {
-        list = list.filter((s) => s.favorite)
+        // 'fav' = 内置收藏；数字字符串 = 自定义标记 id
+        if (state.markFilter === 'fav') {
+          list = list.filter((s) => s.favorite)
+        } else {
+          const mid = Number(state.markFilter)
+          list = list.filter((s) => (s.markIds ?? []).includes(mid))
+        }
       }
       if (q) {
         list = list.filter(
@@ -294,6 +318,37 @@ export const useSkillStore = defineStore('skill', {
       targetId: string
     ): Promise<{ name: string; target: string; replaced: boolean; files: number }> {
       return await ipc('skill', 'import_zip', { path, targetId })
+    },
+
+    async loadMarks() {
+      if (DEMO) return
+      const r = await ipc<{ marks: SkillMark[] }>('skill', 'mark_list')
+      this.marks = r.marks ?? []
+    },
+
+    async markSave(payload: { id?: number; name: string; color: string }) {
+      if (DEMO) return
+      await ipc('skill', 'mark_save', payload as unknown as Record<string, unknown>)
+      await this.loadMarks()
+    },
+
+    async markDelete(id: number) {
+      if (DEMO) return
+      await ipc('skill', 'mark_delete', { id })
+      await this.loadMarks()
+    },
+
+    /** 给技能打/取消标记（作用于全部安装点） */
+    async markAssign(skillIds: string[], markId: number, on: boolean) {
+      if (DEMO) return
+      await ipc('skill', 'mark_assign', { skillIds, markId, on })
+      await this.load()
+    },
+
+    async markOf(id: string): Promise<number[]> {
+      if (DEMO) return []
+      const r = await ipc<{ marks: number[] }>('skill', 'mark_of', { id })
+      return r.marks ?? []
     },
 
     /** 批量设置分类（右键归类 / 分类管理重命名） */

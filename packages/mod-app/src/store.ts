@@ -116,9 +116,10 @@ export const useAppStore = defineStore('app', {
     },
 
     /** 扫描本机应用（O-01）：完成信号走 lastScan */
-    async scan() {
+    /** includeSystem=false 时跳过公共开始菜单（系统自带应用） */
+    async scan(includeSystem = true) {
       this.scanning = true
-      await ipc('app', 'scan', {})
+      await ipc('app', 'scan', { includeSystem })
     },
 
     async load() {

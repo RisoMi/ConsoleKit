@@ -361,8 +361,26 @@ impl AppHandle {
         });
         let handle = self.clone();
         let bus = self.bus.clone();
+        // 闭包外先取值（args 的引用不能跨线程逃逸）
+        let include_system = args
+            .get("includeSystem")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
         let task_id = tc.spawn("app", "扫描本机应用", 1, move |_ctx| {
-            let dirs: Vec<PathBuf> = custom.unwrap_or_else(default_scan_dirs);
+            let dirs: Vec<PathBuf> = match custom {
+                Some(c) => c,
+                None => {
+                    let mut all = default_scan_dirs();
+                    if !include_system {
+                        // 关掉"系统自带应用"：跳过公共开始菜单（ProgramData），只留用户级 + 桌面
+                        all.retain(|d| {
+                            let dl = d.to_string_lossy().to_lowercase();
+                            !dl.contains("programdata")
+                        });
+                    }
+                    all
+                }
+            };
 
             // 先收集全部候选（桌面优先：同一应用在桌面与开始菜单都有时保留桌面那份）
             let mut raw: Vec<(String, String)> = Vec::new();

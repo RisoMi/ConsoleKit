@@ -19,6 +19,31 @@ const store = useAppStore()
 const activeCategory = ref<string>('全部')
 const query = ref('')
 
+/** A1 图标尺寸三档（参考 AppMgr 的 --icon-size 方案），localStorage 持久化 */
+type IconSize = 'sm' | 'md' | 'lg'
+const ICON_SIZES: Array<{ id: IconSize; label: string }> = [
+  { id: 'sm', label: '小' },
+  { id: 'md', label: '中' },
+  { id: 'lg', label: '大' },
+]
+const iconSize = ref<IconSize>((localStorage.getItem('ck.app.iconSize') as IconSize) || 'md')
+function setIconSize(v: IconSize) {
+  iconSize.value = v
+  localStorage.setItem('ck.app.iconSize', v)
+}
+
+/** A2 扫描范围：是否包含系统自带应用（公共开始菜单 = ProgramData） */
+const includeSystem = ref(localStorage.getItem('ck.app.scanSystem') !== '0')
+function toggleIncludeSystem() {
+  includeSystem.value = !includeSystem.value
+  localStorage.setItem('ck.app.scanSystem', includeSystem.value ? '1' : '0')
+}
+
+/** 统一扫描入口（各处按钮都走它，带上扫描范围） */
+function doScan() {
+  void store.scan(includeSystem.value)
+}
+
 // F-02 右键菜单「分类」子菜单 + 新建分类对话框（入口在页面头统一按钮区，命令域「新建命令」同款）
 const ctxSub = ref<'category' | null>(null)
 /** 分类管理弹窗（新增 + 删除集中管理） */
@@ -456,7 +481,7 @@ function onAssignChange() {
           class="btn ghost"
           type="button"
           :disabled="store.scanning"
-          @click="store.scan()"
+          @click="doScan()"
         >
           {{ store.scanning ? '扫描中…' : '扫描本机' }}
         </button>
@@ -492,11 +517,37 @@ function onAssignChange() {
             {{ c.label }}
           </button>
       </template>
+
+      <template #right>
+        <button
+          class="mini scope-toggle"
+          :class="{ on: includeSystem }"
+          type="button"
+          :title="includeSystem ? '当前包含系统自带应用（点此改为仅用户应用）' : '当前仅用户应用（点此包含系统自带）'"
+          @click="toggleIncludeSystem"
+        >
+          {{ includeSystem ? '含系统应用' : '仅用户应用' }}
+        </button>
+        <div class="seg">
+          <button
+            v-for="z in ICON_SIZES"
+            :key="z.id"
+            class="seg-item"
+            :class="{ active: iconSize === z.id }"
+            type="button"
+            :title="`图标${z.label}`"
+            @click="setIconSize(z.id)"
+          >
+            {{ z.label }}
+          </button>
+        </div>
+      </template>
     </FilterBar>
 
     <!-- ===================== 图标视图 ===================== -->
     <div
       class="grid"
+      :data-icon-size="iconSize"
       @click.self="store.selecting && store.exitSelecting()"
     >
       <div
@@ -553,7 +604,7 @@ function onAssignChange() {
           <div class="ob-title">还没有应用</div>
           <div class="ob-sub">扫描本机自动收集开始菜单 / 桌面的应用，或手动添加。</div>
           <div class="ob-actions">
-            <button class="btn primary" type="button" :disabled="store.scanning" @click="store.scan()">
+            <button class="btn primary" type="button" :disabled="store.scanning" @click="doScan()">
               {{ store.scanning ? '扫描中…' : '扫描本机' }}
             </button>
             <button class="btn ghost" type="button" @click="openEditor()">手动添加</button>
@@ -822,19 +873,31 @@ function onAssignChange() {
 
 /* 图标网格 */
 .grid {
+  /* A1 图标尺寸三档：所有派生量都挂在同一个元素上（AppMgr 的教训） */
+  --icon-size: 44px;
+  --card-row: 125px;
   display: grid;
   /* 8 列等宽：minmax(0,1fr) 压掉 auto 下限，长应用名不再把某列撑宽（修复"二三列很宽"） */
   grid-template-columns: repeat(8, minmax(0, 1fr));
+  grid-auto-rows: var(--card-row);
   gap: 12px;
   overflow-x: hidden;
   overflow-y: auto;
   align-content: start;
   flex: 1;
 }
+.grid[data-icon-size='sm'] {
+  --icon-size: 28px;
+  --card-row: 96px;
+}
+.grid[data-icon-size='lg'] {
+  --icon-size: 60px;
+  --card-row: 152px;
+}
 .card {
   position: relative;
   min-width: 0;
-  height: 125px;
+  height: var(--card-row);
   border-radius: var(--ck-radius-l);
   background: var(--ck-panel);
   border: 1px solid var(--ck-line);
@@ -859,13 +922,13 @@ function onAssignChange() {
   100% { transform: scale(1); }
 }
 .icon {
-  width: 44px;
-  height: 44px;
-  border-radius: 12px;
+  width: var(--icon-size);
+  height: var(--icon-size);
+  font-size: calc(var(--icon-size) * 0.42);
+  border-radius: calc(var(--icon-size) * 0.27);
   display: grid;
   place-items: center;
   color: #fff;
-  font-size: 20px;
   font-weight: 500;
 }
 .icon-img {
@@ -1088,6 +1151,33 @@ function onAssignChange() {
 }
 .ctx-item.muted {
   color: var(--ck-on-surface-3);
+}
+.seg {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--ck-radius-m);
+  background: var(--ck-panel-sunken);
+  flex: none;
+}
+.seg-item {
+  height: 24px;
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--ck-radius-s);
+  background: transparent;
+  color: var(--ck-on-surface-3);
+  font-size: 11px;
+  cursor: pointer;
+}
+.seg-item.active {
+  background: var(--ck-panel);
+  color: var(--ck-on-surface);
+  box-shadow: var(--ck-shadow-e1);
+}
+.scope-toggle.on {
+  color: var(--ck-accent);
+  border-color: var(--ck-accent);
 }
 .path-row {
   display: flex;

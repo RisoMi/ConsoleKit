@@ -331,6 +331,142 @@ impl CommandHandle {
         Ok(serde_json::json!({ "ok": true }))
     }
 
+    /// 分类管理：列表（含每个分类的命令数）
+    fn cat_list(&self) -> Result<serde_json::Value, KernelError> {
+        self.db.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT c.id, c.name,
+                            (SELECT COUNT(*) FROM cmd_items i WHERE COALESCE(i.category,'')=c.name)
+                     FROM cmd_categories c ORDER BY c.id",
+                )
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok(serde_json::json!({
+                        "id": r.get::<_, i64>(0)?,
+                        "name": r.get::<_, String>(1)?,
+                        "count": r.get::<_, i64>(2)?,
+                    }))
+                })
+                .map_err(|e| KernelError::Db(e.to_string()))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            Ok(serde_json::json!({ "categories": rows }))
+        })
+    }
+
+    /// 分类新增 / 改名（改名会批量改写命令上的 category）
+    fn cat_save(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let name = str_arg(args, "name")?;
+        let id = opt_i64(args, "id");
+        let from = opt_str(args, "from");
+        self.db.with_conn(|conn| {
+            match id {
+                Some(cid) => {
+                    conn.execute(
+                        "UPDATE cmd_categories SET name=?1 WHERE id=?2",
+                        rusqlite::params![name, cid],
+                    )
+                    .map_err(|e| KernelError::Db(e.to_string()))?;
+                    if let Some(f) = from {
+                        conn.execute(
+                            "UPDATE cmd_items SET category=?1 WHERE COALESCE(category,'')=?2",
+                            rusqlite::params![name, f],
+                        )
+                        .map_err(|e| KernelError::Db(e.to_string()))?;
+                    }
+                }
+                None => {
+                    conn.execute(
+                        "INSERT OR IGNORE INTO cmd_categories (name) VALUES (?1)",
+                        rusqlite::params![name],
+                    )
+                    .map_err(|e| KernelError::Db(e.to_string()))?;
+                }
+            }
+            Ok(serde_json::json!({ "ok": true }))
+        })
+    }
+
+    /// 分类删除（命令上的 category 清空 = 未分类）
+    fn cat_delete(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let name = str_arg(args, "name")?;
+        self.db.with_conn(|conn| {
+            conn.execute("DELETE FROM cmd_categories WHERE name=?1", [&name])
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            conn.execute(
+                "UPDATE cmd_items SET category=NULL WHERE COALESCE(category,'')=?1",
+                [&name],
+            )
+            .map_err(|e| KernelError::Db(e.to_string()))?;
+            Ok(serde_json::json!({ "ok": true }))
+        })
+    }
+
+    /// C2：用系统终端打开该命令（Windows：wt / 新控制台窗口；macOS：Terminal.app）
+    fn run_external(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let id = opt_i64(args, "id")
+            .ok_or_else(|| KernelError::Module("run_external: missing id".into()))?;
+        let (_, body, workdir, shell, _) = self.fetch_item(id)?;
+        let params = args.get("params").cloned().unwrap_or(serde_json::json!({}));
+        let body = substitute(&body, &params);
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // 用 --% 之外的简单形式：cmd /c start 打开新控制台跑 pwsh -NoExit
+            let probe = if shell.trim().is_empty() || shell.eq_ignore_ascii_case("powershell") {
+                "powershell"
+            } else if shell.eq_ignore_ascii_case("cmd") {
+                "cmd"
+            } else {
+                shell.as_str()
+            };
+            let inner = if probe.eq_ignore_ascii_case("cmd") {
+                format!("cmd /k {}", body)
+            } else {
+                format!("powershell -NoExit -Command \"{}\"", body.replace('"', "'"))
+            };
+            let mut cmd = std::process::Command::new("cmd");
+            cmd.raw_arg(format!("/C start \"\" {}", inner));
+            if !workdir.is_empty() {
+                let parent = std::path::Path::new(&workdir).parent();
+                let _ = parent;
+                cmd.current_dir(&workdir);
+            }
+            cmd.spawn()
+                .map_err(|e| KernelError::Module(format!("系统终端启动失败：{e}")))?;
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            let script = format!(
+                "tell application \"Terminal\" to do script \"cd {} && {}\"",
+                workdir.replace('"', ""),
+                body.replace('"', "'")
+            );
+            std::process::Command::new("osascript")
+                .arg("-e")
+                .arg(script)
+                .spawn()
+                .map_err(|e| KernelError::Module(format!("Terminal 启动失败：{e}")))?;
+        }
+
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        {
+            std::process::Command::new("x-terminal-emulator")
+                .arg("-e")
+                .arg("sh")
+                .arg("-c")
+                .arg(&body)
+                .spawn()
+                .map_err(|e| KernelError::Module(format!("终端启动失败：{e}")))?;
+        }
+
+        Ok(serde_json::json!({ "external": true }))
+    }
+
     fn upsert(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
         let name = str_arg(args, "name")?;
         let body = str_arg(args, "body")?;
@@ -766,6 +902,18 @@ const MIGRATIONS: &[(i64, &str)] = &[
         "ALTER TABLE cmd_items ADD COLUMN shell TEXT;
          ALTER TABLE cmd_items ADD COLUMN env_profile_id INTEGER;",
     ),
+    // v4：分类表（默认四类可删改）+ 系统终端运行
+    (
+        4,
+        "CREATE TABLE IF NOT EXISTS cmd_categories (
+            id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE
+        );
+        INSERT OR IGNORE INTO cmd_categories (name) VALUES ('构建');
+        INSERT OR IGNORE INTO cmd_categories (name) VALUES ('测试');
+        INSERT OR IGNORE INTO cmd_categories (name) VALUES ('部署');
+        INSERT OR IGNORE INTO cmd_categories (name) VALUES ('脚本');",
+    ),
 ];
 
 impl DomainModule for CommandModule {
@@ -798,6 +946,22 @@ impl DomainModule for CommandModule {
             wrap("list", {
                 let m = self.handle.clone();
                 move |_| m.list()
+            }),
+            wrap("cat_list", {
+                let m = self.handle.clone();
+                move |_args| m.cat_list()
+            }),
+            wrap("cat_save", {
+                let m = self.handle.clone();
+                move |args| m.cat_save(&args)
+            }),
+            wrap("cat_delete", {
+                let m = self.handle.clone();
+                move |args| m.cat_delete(&args)
+            }),
+            wrap("run_external", {
+                let m = self.handle.clone();
+                move |args| m.run_external(&args)
             }),
             wrap("env_save", {
                 let m = self.handle.clone();

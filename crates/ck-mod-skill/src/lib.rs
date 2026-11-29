@@ -395,7 +395,29 @@ impl SkillHandle {
                 .map_err(|e| KernelError::Db(e.to_string()))
             })
             .unwrap_or(0);
-        Ok(serde_json::json!({ "sources": sources, "skills": skills, "syncAt": sync_at }))
+        // 标记聚合（S3）：marks 定义 + 每个技能的标记 id
+        let marks = self.mark_list()?;
+        let links: Vec<(String, i64)> = self
+            .db
+            .with_conn(|conn| {
+                let mut stmt = conn
+                    .prepare("SELECT skill_id, mark_id FROM skill_mark_links")
+                    .map_err(|e| KernelError::Db(e.to_string()))?;
+                let rows = stmt
+                    .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+                    .map_err(|e| KernelError::Db(e.to_string()))?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| KernelError::Db(e.to_string()))?;
+                Ok(rows)
+            })
+            .unwrap_or_default();
+        Ok(serde_json::json!({
+            "sources": sources,
+            "skills": skills,
+            "syncAt": sync_at,
+            "marks": marks["marks"],
+            "markLinks": links,
+        }))
     }
 
     fn detail(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
@@ -1095,6 +1117,152 @@ impl SkillHandle {
         Ok(serde_json::json!({ "ok": true }))
     }
 
+    /// 标记列表（含每个标记下的技能数）
+    fn mark_list(&self) -> Result<serde_json::Value, KernelError> {
+        self.db.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT m.id, m.name, m.color,
+                            (SELECT COUNT(*) FROM skill_mark_links l WHERE l.mark_id=m.id)
+                     FROM skill_marks m ORDER BY m.id",
+                )
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok(serde_json::json!({
+                        "id": r.get::<_, i64>(0)?,
+                        "name": r.get::<_, String>(1)?,
+                        "color": r.get::<_, String>(2)?,
+                        "count": r.get::<_, i64>(3)?,
+                    }))
+                })
+                .map_err(|e| KernelError::Db(e.to_string()))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            Ok(serde_json::json!({ "marks": rows }))
+        })
+    }
+
+    /// 标记新增 / 改名改色
+    fn mark_save(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let name = str_arg(args, "name")?;
+        let color = opt_str(args, "color").unwrap_or_else(|| "#5B6B7C".into());
+        let id = opt_i64(args, "id");
+        self.db.with_conn(|conn| match id {
+            Some(mid) => {
+                conn.execute(
+                    "UPDATE skill_marks SET name=?1, color=?2 WHERE id=?3",
+                    rusqlite::params![name, color, mid],
+                )
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+                Ok(serde_json::json!({ "id": mid }))
+            }
+            None => {
+                conn.execute(
+                    "INSERT OR IGNORE INTO skill_marks (name, color) VALUES (?1, ?2)",
+                    rusqlite::params![name, color],
+                )
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+                Ok(serde_json::json!({ "id": conn.last_insert_rowid() }))
+            }
+        })
+    }
+
+    fn mark_delete(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let id = opt_i64(args, "id")
+            .ok_or_else(|| KernelError::Module("mark_delete: missing id".into()))?;
+        self.db.with_conn(|conn| {
+            conn.execute("DELETE FROM skill_mark_links WHERE mark_id=?1", [id])
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            conn.execute("DELETE FROM skill_marks WHERE id=?1", [id])
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            Ok(serde_json::json!({ "ok": true }))
+        })
+    }
+
+    /// 给技能打/取消标记（按技能名聚合，作用于全部安装点）
+    fn mark_assign(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let mark_id = opt_i64(args, "markId")
+            .ok_or_else(|| KernelError::Module("mark_assign: missing markId".into()))?;
+        let on = args.get("on").and_then(|v| v.as_bool()).unwrap_or(true);
+        let ids: Vec<String> = args
+            .get("skillIds")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str())
+                    .map(|x| x.to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.db.with_conn(|conn| {
+            for sid in &ids {
+                if on {
+                    conn.execute(
+                        "INSERT OR IGNORE INTO skill_mark_links (skill_id, mark_id) VALUES (?1, ?2)",
+                        rusqlite::params![sid, mark_id],
+                    )
+                    .map_err(|e| KernelError::Db(e.to_string()))?;
+                } else {
+                    conn.execute(
+                        "DELETE FROM skill_mark_links WHERE skill_id=?1 AND mark_id=?2",
+                        rusqlite::params![sid, mark_id],
+                    )
+                    .map_err(|e| KernelError::Db(e.to_string()))?;
+                }
+            }
+            Ok(serde_json::json!({ "ok": true }))
+        })
+    }
+
+    /// 某技能名下的标记 id 列表（前端选中态用）
+    fn mark_of(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let id = str_arg(args, "id")?;
+        let rows: Vec<i64> = self.db.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT mark_id FROM skill_mark_links WHERE skill_id=?1")
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            let rows = stmt
+                .query_map([&id], |r| r.get::<_, i64>(0))
+                .map_err(|e| KernelError::Db(e.to_string()))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            Ok(rows)
+        })?;
+        Ok(serde_json::json!({ "marks": rows }))
+    }
+
+    /// S2 编辑器：删除技能目录内的文件
+    fn file_delete(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let dir = str_arg(args, "dir")?;
+        let name = str_arg(args, "name")?;
+        if !is_safe_relative(&name) {
+            return Err(KernelError::Module(format!("非法的文件名：{name}")));
+        }
+        if name.eq_ignore_ascii_case("SKILL.md") {
+            return Err(KernelError::Module("SKILL.md 是技能主体，不能删除".into()));
+        }
+        let dir_path = PathBuf::from(shellexpand_home(&dir));
+        let target = dir_path.join(&name);
+        if !target.exists() {
+            return Err(KernelError::Module("文件不存在".into()));
+        }
+        // 写盘前整目录备份（与保存同链路）
+        let backup_root = self.data_dir.join("backups");
+        let dest = backup_root.join(format!(
+            "{}-{}",
+            now_millis(),
+            dir_path
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&dest).map_err(|e| KernelError::Module(e.to_string()))?;
+        copy_dir(&dir_path, &dest).map_err(KernelError::Module)?;
+        std::fs::remove_file(&target).map_err(|e| KernelError::Module(format!("删除失败：{e}")))?;
+        Ok(serde_json::json!({ "ok": true }))
+    }
+
     /// 批量设置分类（S-07 右键归类 / S-03 分类管理重命名）
     fn set_category(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
         let category = str_arg(args, "category")?;
@@ -1155,6 +1323,14 @@ impl SkillHandle {
         }
         Ok(serde_json::json!({ "saved": target.to_string_lossy(), "backup": dest.to_string_lossy() }))
     }
+}
+
+fn opt_str(args: &serde_json::Value, key: &str) -> Option<String> {
+    args.get(key).and_then(|v| v.as_str()).map(|s| s.to_string())
+}
+
+fn opt_i64(args: &serde_json::Value, key: &str) -> Option<i64> {
+    args.get(key).and_then(|v| v.as_i64())
 }
 
 fn str_arg(args: &serde_json::Value, key: &str) -> Result<String, KernelError> {
@@ -1341,6 +1517,30 @@ impl DomainModule for SkillModule {
                 let m = self.handle.clone();
                 move |args| m.trash_purge(&args)
             }),
+            wrap("mark_list", {
+                let m = self.handle.clone();
+                move |_args| m.mark_list()
+            }),
+            wrap("mark_save", {
+                let m = self.handle.clone();
+                move |args| m.mark_save(&args)
+            }),
+            wrap("mark_delete", {
+                let m = self.handle.clone();
+                move |args| m.mark_delete(&args)
+            }),
+            wrap("mark_assign", {
+                let m = self.handle.clone();
+                move |args| m.mark_assign(&args)
+            }),
+            wrap("mark_of", {
+                let m = self.handle.clone();
+                move |args| m.mark_of(&args)
+            }),
+            wrap("file_delete", {
+                let m = self.handle.clone();
+                move |args| m.file_delete(&args)
+            }),
             wrap("set_category", {
                 let m = self.handle.clone();
                 move |args| m.set_category(&args)
@@ -1421,7 +1621,22 @@ const MIGRATIONS: &[(i64, &str)] = &[(1,
         status TEXT,
         reason TEXT,
         at INTEGER
-    );")];
+    );"),
+    // 标记系统（S3）：自定义标记（名称 + 颜色）与技能多对多关联
+    (
+        9,
+        "CREATE TABLE IF NOT EXISTS skill_marks (
+            id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            color TEXT NOT NULL DEFAULT '#5B6B7C'
+        );
+        CREATE TABLE IF NOT EXISTS skill_mark_links (
+            skill_id TEXT NOT NULL,
+            mark_id INTEGER NOT NULL REFERENCES skill_marks(id) ON DELETE CASCADE,
+            PRIMARY KEY (skill_id, mark_id)
+        );",
+    ),
+];
 
 #[cfg(test)]
 mod tests {
