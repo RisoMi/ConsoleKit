@@ -6,7 +6,7 @@
  */
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { PageHeader, FilterBar, ConfirmDialog, ToastStack } from '@ck/ui'
+import { PageHeader, FilterBar, ConfirmDialog, ToastStack, Skeleton } from '@ck/ui'
 import { escStack, onDragDrop } from '@ck/kernel'
 import { useAppStore } from '../store'
 import type { AppRow } from '../store'
@@ -632,6 +632,14 @@ function onAssignChange() {
       <div class="card add" @click="openEditor()">
         <span class="plus">＋</span>
         <span class="card-name muted">添加应用</span>
+      </div>
+      <!-- F-04 加载骨架：首载且空时占位 -->
+      <div v-if="store.loading && store.items.length === 0" class="skeletons">
+        <div v-for="i in 8" :key="i" class="sk-card">
+          <Skeleton width="44px" height="44px" radius="12px" />
+          <Skeleton width="70%" height="12px" />
+          <Skeleton width="45%" height="10px" />
+        </div>
       </div>
       <div v-if="filtered.length === 0 && !store.loading" class="empty">
         <!-- O-01 首启引导：空库时引导扫描本机 -->
@@ -1484,6 +1492,23 @@ function onAssignChange() {
   text-align: center;
   color: var(--ck-on-surface-3);
   font-size: 12px;
+}
+/* F-04 加载骨架 */
+.skeletons {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 16px;
+}
+.sk-card {
+  height: 108px;
+  border-radius: var(--ck-radius-l);
+  background: var(--ck-panel);
+  border: 1px solid var(--ck-line);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 /* O-01 首启引导 */
 .onboard {

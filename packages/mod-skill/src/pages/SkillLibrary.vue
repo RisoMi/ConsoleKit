@@ -5,7 +5,7 @@
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { PageHeader, ConfirmDialog, ToastStack } from '@ck/ui'
+import { PageHeader, ConfirmDialog, ToastStack, Skeleton } from '@ck/ui'
 import { escStack, shellPickFile, revealPath } from '@ck/kernel'
 import { useSkillStore, DEMO } from '../store'
 import { renderMarkdown } from '../markdown'
@@ -338,6 +338,10 @@ watch(
             <span v-if="s.version" class="ver mono">v{{ s.version }}</span>
             <button class="mini sync" type="button" title="同步到所有未安装宿主" @click.stop="syncAll(s)">同步</button>
           </span>
+        </div>
+        <!-- F-04 加载骨架 -->
+        <div v-if="store.loading && store.installPoints.length === 0" class="skeletons">
+          <Skeleton v-for="i in 6" :key="i" height="56px" radius="12px" />
         </div>
         <div v-if="store.filtered.length === 0 && !store.loading" class="empty">
           还没有技能。点右上「扫描技能目录」从本机 Agent 目录收集。

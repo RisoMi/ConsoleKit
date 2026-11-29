@@ -190,6 +190,10 @@ function fmtTime(ms: number | null): string {
     <div class="main">
       <!-- 列表 640 -->
       <div class="list">
+        <!-- F-04 加载骨架 -->
+        <div v-if="store.loading && store.items.length === 0" class="skeletons">
+          <Skeleton v-for="i in 6" :key="i" height="52px" radius="12px" />
+        </div>
         <div v-if="filtered.length === 0 && !store.loading" class="empty">
           还没有命令。点右上「新建命令」创建第一条。
         </div>

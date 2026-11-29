@@ -7,6 +7,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { registry } from '../registry'
+import { Skeleton } from '@ck/ui'
 import type { DomainStats } from '@ck/kernel'
 import { useSettingsStore } from './settings'
 import { useAppStore } from '@ck/mod-app'
@@ -107,6 +108,14 @@ function tileColor(name: string): string {
 
     <!-- 域入口区（registry 驱动，新增域自动出现） -->
     <div class="cards">
+      <!-- F-04 入口卡骨架 -->
+      <template v-if="stats.length === 0">
+        <div v-for="i in 3" :key="i" class="hub-sk">
+          <Skeleton width="40%" height="14px" />
+          <Skeleton width="25%" height="22px" />
+        </div>
+      </template>
+      <template v-else>
       <component
         :is="card.module.hubCard"
         v-for="card in cards"
@@ -114,6 +123,7 @@ function tileColor(name: string): string {
         :count="card.stats?.count ?? 0"
         @click="goDomain(card.module.id)"
       />
+      </template>
       <button class="card settings-card" type="button" @click="router.push('/settings')">
         <span class="card-title">设置</span>
         <span class="card-foot">强调色 / 数据与备份 / 快捷键</span>
