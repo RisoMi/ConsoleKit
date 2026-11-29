@@ -186,8 +186,9 @@ export const useAppStore = defineStore('app', {
       await ipc('app', 'launch', { id })
     },
 
-    async reveal(id: number) {
-      await ipc('app', 'reveal', { id })
+    /** 在资源管理器中定位；返回实际打开的路径（便于回显确认） */
+    async reveal(id: number): Promise<{ opened: string }> {
+      return await ipc<{ opened: string }>('app', 'reveal', { id })
     },
 
     async groupCreate(name: string): Promise<number> {

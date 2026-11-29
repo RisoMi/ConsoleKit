@@ -335,7 +335,11 @@ function ctxRun(action: 'launch' | 'reveal' | 'edit' | 'remove') {
   ctxSub.value = null
   if (!it) return
   if (action === 'launch') void store.launch(it.id)
-  else if (action === 'reveal') void store.reveal(it.id)
+  else if (action === 'reveal') {
+    void store.reveal(it.id).then((r) => {
+      toasts.value?.pushToast({ tone: 'info', title: '已定位', subtitle: r.opened })
+    })
+  }
   else if (action === 'edit') openEditor(it)
   else confirmDelete.value = it
 }

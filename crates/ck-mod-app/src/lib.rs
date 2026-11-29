@@ -247,10 +247,14 @@ impl AppHandle {
         let row = self.fetch(id)?;
         let path = shellexpand_home(&row.1);
         // 图标/目标语义：快捷方式定位到它指向的真实位置（用户期望"图标在哪就打开哪"）
-        let path = self
+        // 目标语义：优先真实程序（图标在哪打开哪）；解析不出可用目标时退回快捷方式本身
+        let original = path.clone();
+        let resolved = self
             .resolve_icon_source(&path)
             .map(|t| t.to_string_lossy().to_string())
-            .unwrap_or(path);
+            .filter(|t| std::path::Path::new(t).exists())
+            .unwrap_or_else(|| original.clone());
+        let path = resolved;
         if cfg!(target_os = "macos") {
             Command::new("open").arg("-R").arg(&path).spawn().ok();
         } else if cfg!(windows) {
@@ -281,7 +285,8 @@ impl AppHandle {
                 .unwrap_or_default();
             Command::new("xdg-open").arg(parent).spawn().ok();
         }
-        Ok(serde_json::json!({ "revealed": true }))
+        // 回显实际打开目标（便于用户/排查确认到底是哪条路径）
+        Ok(serde_json::json!({ "revealed": true, "opened": path }))
     }
 
     /// 拖入导入（brief §5.5 / F-05）：逐项进度走 TaskCenter → `task.progress`；
@@ -446,11 +451,30 @@ impl AppHandle {
                 #[cfg(windows)]
                 {
                     let link = lnk::ShellLink::open(&p, lnk::encoding::UTF_16LE).ok()?;
-                    link.link_target().map(PathBuf::from)
+                    let raw = link.link_target()?;
+                    // ⚠ lnk 的 target 可能是 %ProgramFiles%\... 形式：不展开就交给
+                    // explorer /select 会打开到默认目录（"路径还是不对"的真凶）
+                    let expanded = expand_env_vars(&raw);
+                    let candidate = PathBuf::from(&expanded);
+                    if candidate.exists() {
+                        return Some(candidate);
+                    }
+                    // 展开后仍不存在：退回快捷方式自带 icon_location 的宿主 dll（仅图标用）
+                    let strings = link.string_data();
+                    let loc = strings.icon_location().as_ref()?.to_string();
+                    let icon_path = expand_env_vars(
+                        loc.trim_matches('"').split(',').next()?.trim(),
+                    );
+                    let pb = PathBuf::from(icon_path);
+                    if pb.exists() {
+                        return Some(pb);
+                    }
+                    // 都给不出：返回 lnk 自身（reveal 至少能定位到它所在目录）
+                    Some(p)
                 }
                 #[cfg(not(windows))]
                 {
-                    None
+                    Some(p)
                 }
             }
             Some("exe") | Some("app") => Some(p),
@@ -651,6 +675,45 @@ fn shellexpand_home(path: &str) -> String {
 }
 
 // ---------------- 扫描本机（O-01 首启引导 / 手动扫描） ----------------
+
+/// 展开 Windows 风格 %VAR% 环境变量（lnk 的 target 常写成 %ProgramFiles%\App\x.exe）
+fn expand_env_vars(input: &str) -> String {
+    if !input.contains('%') {
+        return input.to_string();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        match after.find('%') {
+            Some(end) => {
+                let name = &after[..end];
+                // 大小写不敏感查环境变量
+                let val = std::env::vars()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                    .map(|(_, v)| v);
+                match val {
+                    Some(v) => out.push_str(&v),
+                    None => {
+                        // 解析不到就原样保留（不破坏原路径）
+                        out.push('%');
+                        out.push_str(name);
+                        out.push('%');
+                    }
+                }
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push('%');
+                out.push_str(after);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
 
 /// 卸载器 / 安装器 / 更新器判定：名称或目标文件名命中即跳过（扫描不该收这些）
 fn is_uninstaller_entry(name: &str, path: &str) -> bool {
@@ -1092,6 +1155,25 @@ mod tests {
         assert!(!names.iter().any(|n| n.contains("readme")), "non-shortcut files excluded");
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// 环境变量展开：lnk 目标里的 %VAR% 必须替换（否则 explorer 打开默认目录）
+    #[test]
+    fn expand_env_vars_works() {
+        std::env::set_var("CK_TEST_DIR", "C:\\Apps");
+        assert_eq!(
+            expand_env_vars("%CK_TEST_DIR%\\tool.exe"),
+            "C:\\Apps\\tool.exe"
+        );
+        // 大小写不敏感
+        assert_eq!(
+            expand_env_vars("%ck_test_dir%\\tool.exe"),
+            "C:\\Apps\\tool.exe"
+        );
+        // 未定义变量原样保留
+        assert_eq!(expand_env_vars("%NOPE_X%\\a"), "%NOPE_X%\\a");
+        // 无变量原样返回
+        assert_eq!(expand_env_vars("C:\\plain\\a.exe"), "C:\\plain\\a.exe");
     }
 
     /// M2 收尾：PE 图标抽取（直接 exe 与 .lnk 解析两条路都通）
