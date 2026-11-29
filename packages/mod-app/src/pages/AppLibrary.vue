@@ -27,12 +27,24 @@ const query = ref('')
 
 // F-02 右键菜单「分类」子菜单 + 新建分类对话框（入口在页面头统一按钮区，命令域「新建命令」同款）
 const ctxSub = ref<'category' | null>(null)
-const newCatDialog = ref(false)
+/** 分类管理弹窗（新增 + 删除集中管理） */
+const catMgr = ref(false)
 const newCatName = ref('')
-/** 新建分类后自动归类到该分类的应用（从右键菜单进入时记录） */
-const newCatPendingApp = ref<AppRow | null>(null)
-/** 删除分类确认（级联面板 ✕ 触发；删除后组内应用回到未分类） */
+/** 删除分类确认（管理弹窗 ✕ 触发；删除后组内应用回到未分类） */
 const confirmCat = ref<{ id: number; name: string } | null>(null)
+
+/** 分类成员计数（管理弹窗列表） */
+function catCount(id: number): number {
+  return store.items.filter((it) => it.groupId === id).length
+}
+
+async function createCategory() {
+  const name = newCatName.value.trim()
+  if (!name) return
+  await store.groupCreate(name)
+  newCatName.value = ''
+  toasts.value?.pushToast({ tone: 'success', title: '分类已创建', subtitle: name })
+}
 
 async function confirmCatYes() {
   if (!confirmCat.value) return
@@ -342,19 +354,6 @@ async function ctxAssignTo(groupId: number | null) {
   await store.groupAssign([it.id], groupId)
 }
 
-/** 新建分类（可携带待归类应用：创建后自动归入） */
-async function createCategory() {
-  const name = newCatName.value.trim()
-  if (!name) return
-  const gid = await store.groupCreate(name)
-  const pending = newCatPendingApp.value
-  if (pending) await store.groupAssign([pending.id], gid)
-  newCatDialog.value = false
-  newCatName.value = ''
-  newCatPendingApp.value = null
-  toasts.value?.pushToast({ tone: 'success', title: '分类已创建', subtitle: name })
-}
-
 // ---------------- A-03 多选（长按 450ms 进入；brief 手感参数） ----------------
 const LONG_PRESS_MS = 450
 let pressTimer: number | null = null
@@ -465,9 +464,9 @@ function onAssignChange() {
         <button
           class="btn ghost"
           type="button"
-          @click="newCatPendingApp = null; newCatName = ''; newCatDialog = true"
+          @click="newCatName = ''; catMgr = true"
         >
-          新建分类
+          分类管理
         </button>
         <button class="btn ghost" type="button" @click="openEditor()">添加应用</button>
       </template>
@@ -731,29 +730,45 @@ function onAssignChange() {
       @cancel="confirmCat = null"
     />
 
-    <!-- 新建分类对话框（筛选条右侧统一按钮入口） -->
+    <!-- 分类管理弹窗：新增 + 删除集中一处 -->
     <Teleport to="body">
-      <div v-if="newCatDialog" class="scrim" @click.self="newCatDialog = false">
+      <div v-if="catMgr" class="scrim" @click.self="catMgr = false">
         <div class="cat-dialog">
           <div class="insp-head">
-            <h2>新建分类</h2>
+            <h2>分类管理</h2>
+            <span class="spacer" />
+            <button class="mini" type="button" @click="catMgr = false">关闭</button>
           </div>
-          <input
-            v-model="newCatName"
-            class="cat-input"
-            type="text"
-            placeholder="分类名称"
-            autofocus
-            @keydown.enter="createCategory"
-          />
-          <div v-if="newCatPendingApp" class="cat-hint">
-            创建后将把「{{ newCatPendingApp.name }}」归入该分类。
-          </div>
-          <div class="wz-actions">
-            <button class="mini" type="button" @click="newCatDialog = false">取消</button>
+
+          <!-- 新建行 -->
+          <div class="cat-new">
+            <input
+              v-model="newCatName"
+              class="cat-input"
+              type="text"
+              placeholder="新分类名称"
+              @keydown.enter="createCategory"
+            />
             <button class="btn primary" type="button" :disabled="!newCatName.trim()" @click="createCategory">
-              创建
+              添加
             </button>
+          </div>
+
+          <!-- 分类列表：名称 + 成员数 + ✕ -->
+          <div class="cat-list">
+            <div v-for="g in store.groups" :key="g.id" class="cat-mgr-row">
+              <span class="cat-mgr-name">{{ g.name }}</span>
+              <span class="cat-mgr-count">{{ catCount(g.id) }} 个应用</span>
+              <button
+                class="cat-del"
+                type="button"
+                title="删除分类"
+                @click="confirmCat = { id: g.id, name: g.name }"
+              >
+                ✕
+              </button>
+            </div>
+            <div v-if="store.groups.length === 0" class="cat-empty">还没有分类，在上方输入名称添加。</div>
           </div>
         </div>
       </div>
@@ -1179,6 +1194,53 @@ function onAssignChange() {
   padding: 0 12px;
   font-size: 13px;
   outline: none;
+}
+.cat-new {
+  display: flex;
+  gap: 8px;
+}
+.cat-new .cat-input {
+  flex: 1;
+}
+.cat-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 260px;
+  overflow: auto;
+}
+.cat-mgr-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--ck-line);
+  border-radius: var(--ck-radius-m);
+  background: var(--ck-panel-sunken);
+}
+.cat-mgr-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--ck-on-surface);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cat-mgr-count {
+  font-size: 11px;
+  color: var(--ck-on-surface-3);
+  flex: none;
+}
+.cat-empty {
+  padding: 16px 0;
+  text-align: center;
+  font-size: 12px;
+  color: var(--ck-on-surface-3);
+}
+.spacer {
+  flex: 1;
 }
 .cat-hint {
   font-size: 11px;
