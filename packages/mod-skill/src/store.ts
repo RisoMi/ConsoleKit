@@ -276,6 +276,26 @@ export const useSkillStore = defineStore('skill', {
       await this.load()
     },
 
+    /** G-01 ★★ 导出打包：zip 落 data/exports/，返回路径供 reveal */
+    async exportSkill(id: string): Promise<{ path: string; name: string }> {
+      return await ipc<{ path: string; name: string }>('skill', 'export_skill', { id })
+    },
+
+    /** 导入向导第一步：解析 zip 元信息 */
+    async importPreview(
+      path: string
+    ): Promise<{ name: string; description: string; files: number }> {
+      return await ipc('skill', 'import_preview', { path })
+    },
+
+    /** 导入向导第二步：写入目标来源 */
+    async importZip(
+      path: string,
+      targetId: string
+    ): Promise<{ name: string; target: string; replaced: boolean; files: number }> {
+      return await ipc('skill', 'import_zip', { path, targetId })
+    },
+
     async uninstall(id: string) {
       if (DEMO) {
         this.installPoints = this.installPoints.filter((s) => s.id !== id)

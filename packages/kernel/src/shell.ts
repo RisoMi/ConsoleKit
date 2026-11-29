@@ -34,3 +34,8 @@ export function shellInfo(): Promise<ShellInfo> {
 export function revealPath(path: string): Promise<void> {
   return shellCall('shell_reveal', { path })
 }
+
+/** 系统文件选择器（G-01 导入向导第一步；filters 例 { '技能包': ['zip'] } 的 title/ext 二元） */
+export function shellPickFile(title: string, ext: string): Promise<string | null> {
+  return shellCall<string | null>('shell_pick_file', { title, ext })
+}

@@ -9,7 +9,8 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri-plugin-global-shortcut = "2"
-tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri = { version = "2", features = ["tray-icon"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 parking_lot = { workspace = true }

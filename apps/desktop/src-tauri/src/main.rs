@@ -146,6 +146,22 @@ fn shell_info(state: tauri::State<AppState>) -> Result<serde_json::Value, String
     }))
 }
 
+/// 系统文件选择器（技能导入向导用；Rust 侧调用，无需前端 capability）
+#[tauri::command]
+fn shell_pick_file(
+    app: tauri::AppHandle,
+    title: String,
+    ext: String,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let picked = app
+        .dialog()
+        .file()
+        .add_filter(&title, &[&ext])
+        .blocking_pick_file();
+    Ok(picked.map(|f| f.to_string()))
+}
+
 /// 在资源管理器中打开目录（Windows 优先；跨平台走 explorer/open/xdg-open）
 #[tauri::command]
 fn shell_reveal(path: String) -> Result<(), String> {
@@ -175,6 +191,7 @@ fn main() {
                 }
             }
         })
+        .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
@@ -230,6 +247,43 @@ fn main() {
                 config,
                 registry,
             });
+            // 托盘（M5 补课）：左键显示主窗口，右键菜单 显示 / 退出
+            {
+                use tauri::menu::{MenuBuilder, MenuItemBuilder};
+                use tauri::tray::TrayIconBuilder;
+                let show = MenuItemBuilder::with_id("show", "显示主窗口").build(app)?;
+                let quit = MenuItemBuilder::with_id("quit", "退出").build(app)?;
+                let menu = MenuBuilder::new(app).item(&show).separator().item(&quit).build()?;
+                let mut tray = TrayIconBuilder::with_id("main")
+                    .menu(&menu)
+                    .show_menu_on_left_click(false)
+                    .on_menu_event(|app, event| match event.id().as_ref() {
+                        "show" => {
+                            if let Some(win) = app.get_webview_window("main") {
+                                let _ = win.show();
+                                let _ = win.set_focus();
+                            }
+                        }
+                        "quit" => {
+                            app.exit(0);
+                        }
+                        _ => {}
+                    })
+                    .on_tray_icon_event(|tray, event| {
+                        // 左键单击：唤起主窗口（mac 隐藏后 / Windows 最小化后）
+                        if let tauri::tray::TrayIconEvent::Click { button: tauri::tray::MouseButton::Left, button_state: tauri::tray::MouseButtonState::Up, .. } = event {
+                            if let Some(win) = tray.app_handle().get_webview_window("main") {
+                                let _ = win.show();
+                                let _ = win.set_focus();
+                            }
+                        }
+                    });
+                if let Some(icon) = app.default_window_icon().cloned() {
+                    tray = tray.icon(icon);
+                }
+                tray.build(app)?;
+            }
+
             // X-01「应用菜单」：mac 应用菜单栏（Windows 无系统菜单语义，跳过）
             #[cfg(target_os = "macos")]
             {
@@ -260,7 +314,8 @@ fn main() {
             shell_config_get,
             shell_config_set,
             shell_info,
-            shell_reveal
+            shell_reveal,
+            shell_pick_file
         ])
         .run(tauri::generate_context!())
         .expect("error while running consolekit");

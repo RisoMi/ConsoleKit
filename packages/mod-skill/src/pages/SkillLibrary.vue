@@ -6,6 +6,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { PageHeader, ConfirmDialog, ToastStack } from '@ck/ui'
+import { escStack, shellPickFile, revealPath } from '@ck/kernel'
 import { useSkillStore, DEMO } from '../store'
 import { renderMarkdown } from '../markdown'
 import type { AggregatedSkill, IndexRow } from '../store'
@@ -16,6 +17,66 @@ const store = useSkillStore()
 
 const toasts = ref<InstanceType<typeof ToastStack> | null>(null)
 let syncProgressId: number | null = null
+
+// G-01 ★★ 导入导出（两步向导：选文件预览 → 选目标来源确认）
+const wizard = ref<{
+  open: boolean
+  step: 1 | 2
+  path: string
+  preview: { name: string; description: string; files: number } | null
+  error: string
+}>({ open: false, step: 1, path: '', preview: null, error: '' })
+const importTargetId = ref('')
+const importing = ref(false)
+
+async function openWizard() {
+  const picked = await shellPickFile('技能包', 'zip')
+  if (!picked) return
+  try {
+    const preview = await store.importPreview(picked)
+    wizard.value = { open: true, step: 2, path: picked, preview, error: '' }
+  } catch (e) {
+    toasts.value?.pushToast({ tone: 'error', title: '无法导入', subtitle: String(e) })
+  }
+}
+
+function closeWizard() {
+  wizard.value = { open: false, step: 1, path: '', preview: null, error: '' }
+  escStack.pop('drawer')
+}
+
+async function confirmImport() {
+  if (!importTargetId.value) return
+  importing.value = true
+  try {
+    const r = await store.importZip(wizard.value.path, importTargetId.value)
+    toasts.value?.pushToast({
+      tone: 'success',
+      title: r.replaced ? `已更新「${r.name}」` : `已导入「${r.name}」`,
+      subtitle: `${r.files} 个文件 → ${r.target}`,
+    })
+    closeWizard()
+    await store.load()
+  } catch (e) {
+    wizard.value.error = String(e)
+  } finally {
+    importing.value = false
+  }
+}
+
+async function exportSkill(id: string) {
+  try {
+    const r = await store.exportSkill(id)
+    toasts.value?.pushToast({
+      tone: 'success',
+      title: `已导出「${r.name}」`,
+      subtitle: r.path,
+    })
+    await revealPath(r.path)
+  } catch (e) {
+    toasts.value?.pushToast({ tone: 'error', title: '导出失败', subtitle: String(e) })
+  }
+}
 
 // 回收站
 const trashOpen = ref(false)
@@ -175,6 +236,7 @@ watch(
         <button class="btn ghost" type="button" :disabled="store.loading" @click="store.scan()">
           {{ store.scanProgress ? '扫描中…' : '扫描技能目录' }}
         </button>
+        <button class="btn ghost" type="button" @click="openWizard">导入</button>
         <button class="btn ghost" type="button" @click="openTrash">回收站</button>
       </template>
     </PageHeader>
@@ -317,6 +379,7 @@ watch(
             <div class="meta-line"><span>最近更新</span><b>{{ new Date(selected.updatedAt).toLocaleString() }}</b></div>
             <div class="actions">
               <button class="btn primary wide" type="button" @click="syncAll(selected)">同步到所有未安装宿主</button>
+              <button class="btn ghost" type="button" @click="exportSkill(selected.id)">导出</button>
               <button class="btn ghost" type="button" @click="openEditor">编辑</button>
             </div>
           </template>
@@ -405,6 +468,55 @@ watch(
       @confirm="confirmUninstallYes"
       @cancel="confirmUninstall = null"
     />
+
+    <!-- G-01 ★★ 导入向导（两步；Esc 经抽屉层关闭） -->
+    <Teleport to="body">
+      <div v-if="wizard.open" class="scrim" @click.self="closeWizard">
+        <div class="wizard">
+          <div class="insp-head">
+            <h2>导入技能包</h2>
+            <span class="step-tag">第 {{ wizard.step }} / 2 步</span>
+            <span class="spacer" />
+            <button class="mini" type="button" @click="closeWizard">关闭</button>
+          </div>
+
+          <template v-if="wizard.step === 2">
+            <div class="wz-section">
+              <div class="kv-line"><span class="wz-k">文件</span><b class="mono break">{{ wizard.path }}</b></div>
+              <div class="kv-line"><span class="wz-k">技能名</span><b>{{ wizard.preview?.name }}</b></div>
+              <div class="kv-line"><span class="wz-k">描述</span><b>{{ wizard.preview?.description || '（无）' }}</b></div>
+              <div class="kv-line"><span class="wz-k">文件数</span><b>{{ wizard.preview?.files }}</b></div>
+            </div>
+            <div class="wz-section">
+              <div class="wz-label">选择安装目标（只读目录不可写入）</div>
+              <button
+                v-for="src in store.sources.filter((x) => !x.readonly)"
+                :key="src.id"
+                class="wz-src"
+                :class="{ active: importTargetId === src.id }"
+                type="button"
+                @click="importTargetId = src.id"
+              >
+                <span class="src-dot" :style="{ background: src.color ?? '#5B6B7C' }" />
+                {{ src.name }}
+                <span class="mono wz-path">{{ src.path }}</span>
+              </button>
+            </div>
+            <div v-if="wizard.error" class="wz-error">{{ wizard.error }}</div>
+            <div class="wz-actions">
+              <button
+                class="btn primary"
+                type="button"
+                :disabled="!importTargetId || importing"
+                @click="confirmImport"
+              >
+                {{ importing ? '导入中…' : `安装到目标（覆盖前自动备份）` }}
+              </button>
+            </div>
+          </template>
+        </div>
+      </div>
+    </Teleport>
 
     <!-- 回收站 -->
     <Teleport to="body">
@@ -872,6 +984,90 @@ watch(
   flex: none;
   display: flex;
   gap: 4px;
+}
+/* G-01 导入向导 */
+.wizard {
+  width: 560px;
+  max-height: 520px;
+  overflow: auto;
+  border-radius: var(--ck-radius-xl);
+  background: var(--ck-panel);
+  border: 1px solid var(--ck-line-strong);
+  box-shadow: var(--ck-shadow-e3);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.step-tag {
+  font-size: 10px;
+  padding: 2px 8px;
+  border-radius: var(--ck-radius-s);
+  background: var(--ck-accent-soft);
+  color: var(--ck-accent);
+}
+.wz-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.kv-line {
+  display: flex;
+  gap: 12px;
+  font-size: 12px;
+}
+.wz-k {
+  width: 56px;
+  flex: none;
+  color: var(--ck-on-surface-3);
+}
+.break {
+  word-break: break-all;
+}
+.wz-label {
+  font-size: 11px;
+  color: var(--ck-on-surface-3);
+}
+.wz-src {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--ck-line);
+  border-radius: var(--ck-radius-m);
+  background: var(--ck-panel-sunken);
+  color: var(--ck-on-surface);
+  font-size: 12px;
+  cursor: pointer;
+  font-family: var(--ck-font);
+}
+.wz-src.active {
+  border-color: var(--ck-accent);
+  color: var(--ck-accent);
+}
+.wz-path {
+  margin-left: auto;
+  font-size: 10px;
+  color: var(--ck-on-surface-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 240px;
+}
+.wz-error {
+  font-size: 11px;
+  color: var(--ck-danger);
+  background: var(--ck-danger-soft);
+  border-radius: var(--ck-radius-m);
+  padding: 8px 12px;
+}
+.wz-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+.mono {
+  font-family: var(--ck-mono);
 }
 /* 回收站 */
 .scrim {

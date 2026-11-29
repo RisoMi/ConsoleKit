@@ -807,6 +807,253 @@ impl SkillHandle {
         Ok(serde_json::json!({ "purged": id }))
     }
 
+    /// 导出打包（G-01 ★★）：技能目录 → zip，存 data/exports/
+    fn export_skill(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let id = str_arg(args, "id")?;
+        let row: (String, String) = self.db.with_conn(|conn| {
+            conn.query_row(
+                "SELECT name, dir FROM skill_index WHERE id=?1",
+                [&id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(|e| KernelError::Db(e.to_string()))
+        })?;
+        let dir = PathBuf::from(&row.1);
+        if !dir.is_dir() {
+            return Err(KernelError::Module("技能目录不存在".into()));
+        }
+
+        let out_dir = self.data_dir.join("exports");
+        std::fs::create_dir_all(&out_dir).map_err(|e| KernelError::Module(e.to_string()))?;
+        let out_path = out_dir.join(format!("{}-{}.zip", row.0, now_millis()));
+        let file = std::fs::File::create(&out_path).map_err(|e| KernelError::Module(e.to_string()))?;
+        let mut zip = czip::ZipWriter::new(file);
+        let options: czip::write::SimpleFileOptions = czip::write::SimpleFileOptions::default()
+            .compression_method(czip::CompressionMethod::Deflated);
+
+        fn walk_zip(
+            zip: &mut czip::ZipWriter<std::fs::File>,
+            opts: &czip::write::SimpleFileOptions,
+            dir: &Path,
+            rel: &str,
+        ) -> Result<(), String> {
+            for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
+                let entry = entry.map_err(|e| e.to_string())?;
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.starts_with('.') {
+                    continue;
+                }
+                let arc = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+                if path.is_dir() {
+                    walk_zip(zip, opts, &path, &arc)?;
+                } else {
+                    zip.start_file(arc, *opts)
+                        .map_err(|e| format!("zip start_file: {e}"))?;
+                    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+                    std::io::Write::write_all(zip, &bytes).map_err(|e| e.to_string())?;
+                }
+            }
+            Ok(())
+        }
+        walk_zip(&mut zip, &options, &dir, "").map_err(KernelError::Module)?;
+        zip.finish().map_err(|e| KernelError::Module(e.to_string()))?;
+
+        Ok(serde_json::json!({
+            "path": out_path.to_string_lossy(),
+            "name": row.0,
+        }))
+    }
+
+    /// 导入向导第一步：解析 zip 元信息（不落盘）
+    fn import_preview(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let path = str_arg(args, "path")?;
+        let file = std::fs::File::open(&path).map_err(|e| KernelError::Module(format!("打开 zip 失败：{e}")))?;
+        let mut archive = czip::ZipArchive::new(file).map_err(|e| KernelError::Module(format!("解析 zip 失败：{e}")))?;
+
+        // 找 SKILL.md（可能在根或某层目录下）
+        let mut skill_md: Option<(String, String)> = None;
+        let mut files = 0usize;
+        for i in 0..archive.len() {
+            let mut f = archive.by_index(i).map_err(|e| KernelError::Module(e.to_string()))?;
+            if f.is_dir() {
+                continue;
+            }
+            files += 1;
+            let name = f.name().to_string();
+            if name.ends_with("/SKILL.md") || name == "SKILL.md" {
+                let mut content = String::new();
+                std::io::Read::read_to_string(&mut f, &mut content)
+                    .map_err(|e| KernelError::Module(e.to_string()))?;
+                let (fm_name, fm_desc) = parse_frontmatter(&content);
+                skill_md = Some((
+                    fm_name.unwrap_or_default(),
+                    fm_desc.unwrap_or_default(),
+                ));
+            }
+        }
+        let (name, description) =
+            skill_md.ok_or_else(|| KernelError::Module("zip 中未找到 SKILL.md".into()))?;
+        let name = if name.is_empty() {
+            Path::new(&path)
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default()
+        } else {
+            name
+        };
+        Ok(serde_json::json!({
+            "name": name,
+            "description": description,
+            "files": files,
+        }))
+    }
+
+    /// 导入向导第二步：写盘到目标来源（覆盖前备份）+ 建索引
+    fn import_zip(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let path = str_arg(args, "path")?;
+        let target_id = str_arg(args, "targetId")?;
+        let target: (String, String) = self.db.with_conn(|conn| {
+            conn.query_row(
+                "SELECT name, path FROM skill_sources WHERE id=?1",
+                [&target_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(|e| KernelError::Db(e.to_string()))
+        })?;
+        if target.1.trim().is_empty() {
+            return Err(KernelError::Module("目标目录为空".into()));
+        }
+
+        let file = std::fs::File::open(&path).map_err(|e| KernelError::Module(format!("打开 zip 失败：{e}")))?;
+        let mut archive = czip::ZipArchive::new(file).map_err(|e| KernelError::Module(format!("解析 zip 失败：{e}")))?;
+
+        // 取 SKILL.md 内容与公共前缀（根 or 单层目录）
+        let mut skill_md: Option<(String, String)> = None;
+        let mut prefix: Option<String> = None;
+        for i in 0..archive.len() {
+            let mut f = archive.by_index(i).map_err(|e| KernelError::Module(e.to_string()))?;
+            if f.is_dir() {
+                continue;
+            }
+            let name = f.name().to_string();
+            if name.ends_with("/SKILL.md") || name == "SKILL.md" {
+                let mut content = String::new();
+                std::io::Read::read_to_string(&mut f, &mut content)
+                    .map_err(|e| KernelError::Module(e.to_string()))?;
+                let base = name.trim_end_matches("SKILL.md").trim_end_matches('/').to_string();
+                prefix = Some(base);
+                let (fm_name, fm_desc) = parse_frontmatter(&content);
+                skill_md = Some((
+                    fm_name.unwrap_or_default(),
+                    content,
+                ));
+                let _ = fm_desc;
+                break;
+            }
+        }
+        let (skill_name, content) =
+            skill_md.ok_or_else(|| KernelError::Module("zip 中未找到 SKILL.md".into()))?;
+        let skill_name = if skill_name.is_empty() {
+            Path::new(&path)
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "skill".into())
+        } else {
+            skill_name
+        };
+
+        let root = shellexpand_home(&target.1);
+        let root_path = PathBuf::from(&root);
+        std::fs::create_dir_all(&root_path).map_err(|e| KernelError::Module(e.to_string()))?;
+        let dest = root_path.join(&skill_name);
+
+        // 覆盖前备份（与 sync 同一链路）
+        let existed = dest.exists();
+        if existed {
+            let backup = self
+                .data_dir
+                .join("backups")
+                .join(format!("{}-{}", now_millis(), skill_name));
+            copy_dir(&dest, &backup).map_err(KernelError::Module)?;
+        }
+        std::fs::create_dir_all(&dest).map_err(|e| KernelError::Module(e.to_string()))?;
+
+        // 解包全部文件（跳过目录项与 SKILL.md 外的公共前缀）
+        let files_added = std::cell::RefCell::new(0u64);
+        for i in 0..archive.len() {
+            let mut f = archive.by_index(i).map_err(|e| KernelError::Module(e.to_string()))?;
+            if f.is_dir() {
+                continue;
+            }
+            let name = f.name().to_string();
+            let rel = match &prefix {
+                Some(p) if !p.is_empty() => {
+                    let rel = name.strip_prefix(&format!("{p}/")).unwrap_or(&name);
+                    if rel == "SKILL.md" {
+                        continue; // 已单独写入
+                    }
+                    rel.to_string()
+                }
+                _ => {
+                    if name == "SKILL.md" {
+                        continue;
+                    }
+                    name.clone()
+                }
+            };
+            if !is_safe_relative(&rel) {
+                continue;
+            }
+            let out = dest.join(&rel);
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| KernelError::Module(e.to_string()))?;
+            }
+            let mut buf = Vec::new();
+            std::io::Read::read_to_end(&mut f, &mut buf).map_err(|e| KernelError::Module(e.to_string()))?;
+            std::fs::write(&out, &buf).map_err(|e| KernelError::Module(format!("写入失败：{e}")))?;
+            *files_added.borrow_mut() += 1;
+        }
+        std::fs::write(dest.join("SKILL.md"), &content)
+            .map_err(|e| KernelError::Module(format!("写入失败：{e}")))?;
+        let (fm_name, fm_desc) = parse_frontmatter(&content);
+        let desc = fm_desc.unwrap_or_default();
+
+        // 索引：已存在则更新内容，否则新建
+        let id = self.uid();
+        self.db.with_conn(|conn| {
+            let updated = conn.execute(
+                "UPDATE skill_index SET content=?1, updated_at=?2, dir=?3 WHERE name=?4 COLLATE NOCASE AND source_id=?5",
+                rusqlite::params![content, now_millis(), dest.to_string_lossy(), skill_name, target_id],
+            )
+            .map_err(|e| KernelError::Db(e.to_string()))?;
+            if updated == 0 {
+                conn.execute(
+                    "INSERT INTO skill_index (id, name, source_id, dir, description, updated_at, favorite, synced_from, content, category)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, NULL, ?7, '未分类')",
+                    rusqlite::params![
+                        id,
+                        skill_name,
+                        target_id,
+                        dest.to_string_lossy(),
+                        desc,
+                        now_millis(),
+                        content,
+                    ],
+                )
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            }
+            Ok(())
+        })?;
+
+        Ok(serde_json::json!({
+            "name": skill_name,
+            "target": target.0,
+            "replaced": existed,
+            "files": files_added.into_inner() + 1,
+        }))
+    }
+
     fn set_favorite(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
         let id = str_arg(args, "id")?;
         let fav = args.get("favorite").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -1041,6 +1288,18 @@ impl DomainModule for SkillModule {
             wrap("set_favorite", {
                 let m = self.handle.clone();
                 move |args| m.set_favorite(&args)
+            }),
+            wrap("export_skill", {
+                let m = self.handle.clone();
+                move |args| m.export_skill(&args)
+            }),
+            wrap("import_preview", {
+                let m = self.handle.clone();
+                move |args| m.import_preview(&args)
+            }),
+            wrap("import_zip", {
+                let m = self.handle.clone();
+                move |args| m.import_zip(&args)
             }),
             wrap("save_file", {
                 let m = self.handle.clone();
@@ -1300,6 +1559,81 @@ mod tests {
             .unwrap();
         assert!(root.join("gamma").join("SKILL.md").exists(), "restored");
         let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// G-01 ★★ 导入导出往返：export → zip 落盘 → import_zip 写到新来源 + 建索引
+    #[test]
+    fn export_import_roundtrip() {
+        let (db, _bus, registry, data) = setup();
+
+        let src = std::env::temp_dir().join(format!("ck-skill-exp-src-{}", std::process::id()));
+        let dst = std::env::temp_dir().join(format!("ck-skill-exp-dst-{}", std::process::id()));
+        // 源技能带附件
+        let dir = make_skill_dir(&src, "delta", "内容 D");
+        std::fs::write(dir.join("assets.txt"), "附件内容").unwrap();
+
+        registry
+            .call(&db, DomainId::Skill, "scan", serde_json::json!({ "roots": [src.to_string_lossy()] }))
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+
+        let list = registry.call(&db, DomainId::Skill, "list", serde_json::json!({})).unwrap();
+        let sid = list["skills"][0]["id"].as_str().unwrap().to_string();
+
+        // 导出
+        let exp = registry
+            .call(&db, DomainId::Skill, "export_skill", serde_json::json!({ "id": sid }))
+            .unwrap();
+        let zip_path = exp["path"].as_str().unwrap().to_string();
+        assert!(std::path::Path::new(&zip_path).exists(), "zip written");
+
+        // 目标来源 + 导入预览
+        registry
+            .call(
+                &db,
+                DomainId::Skill,
+                "source_add",
+                serde_json::json!({ "name": "导入目标", "path": dst.to_string_lossy() }),
+            )
+            .unwrap();
+        let list2 = registry.call(&db, DomainId::Skill, "list", serde_json::json!({})).unwrap();
+        let tid = list2["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["name"] == "导入目标")
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let preview = registry
+            .call(&db, DomainId::Skill, "import_preview", serde_json::json!({ "path": zip_path }))
+            .unwrap();
+        assert_eq!(preview["name"], "delta");
+        assert_eq!(preview["files"], 2, "SKILL.md + assets.txt");
+
+        // 导入
+        let imp = registry
+            .call(
+                &db,
+                DomainId::Skill,
+                "import_zip",
+                serde_json::json!({ "path": zip_path, "targetId": tid }),
+            )
+            .unwrap();
+        assert_eq!(imp["replaced"], false);
+        assert!(dst.join("delta").join("SKILL.md").exists(), "SKILL.md written");
+        assert!(dst.join("delta").join("assets.txt").exists(), "attachment written");
+        assert!(std::fs::read_to_string(dst.join("delta").join("assets.txt")).unwrap().contains("附件内容"));
+
+        // 索引出现第二个安装点
+        let list3 = registry.call(&db, DomainId::Skill, "list", serde_json::json!({})).unwrap();
+        assert_eq!(list3["skills"].as_array().unwrap().len(), 2);
+
+        let _ = std::fs::remove_dir_all(&src);
+        let _ = std::fs::remove_dir_all(&dst);
         let _ = std::fs::remove_dir_all(&data);
     }
 }
