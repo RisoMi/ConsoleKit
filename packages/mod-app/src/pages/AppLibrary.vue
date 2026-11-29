@@ -612,7 +612,6 @@ function onAssignChange() {
         <img v-if="store.icons[it.id]" class="icon icon-img" :src="store.icons[it.id]" alt="" draggable="false" />
           <span v-else class="icon" :style="{ background: letterColor(it.name) }">{{ it.name.slice(0, 1) }}</span>
         <span class="card-name">{{ it.name }}</span>
-        <span class="card-sub">{{ fmtTime(it.lastUsedAt) }}</span>
         <button
           v-if="!store.selecting"
           class="star"
@@ -795,8 +794,7 @@ function onAssignChange() {
           <img v-if="store.icons[it.id]" class="icon icon-img" :src="store.icons[it.id]" alt="" draggable="false" />
           <span v-else class="icon" :style="{ background: letterColor(it.name) }">{{ it.name.slice(0, 1) }}</span>
           <span class="card-name">{{ it.name }}</span>
-          <span class="card-sub">{{ fmtTime(it.lastUsedAt) }}</span>
-          <button
+            <button
             class="star"
             :class="{ on: it.favorite }"
             type="button"

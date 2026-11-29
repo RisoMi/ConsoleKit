@@ -249,12 +249,26 @@ impl AppHandle {
         if cfg!(target_os = "macos") {
             Command::new("open").arg("-R").arg(&path).spawn().ok();
         } else if cfg!(windows) {
-            // ⚠ explorer 的 /select 与路径必须在同一个参数里（逗号紧跟路径），
-            // 拆成两个参数时 /select 被忽略 → 打开的是错误目标（曾实机踩坑）
-            Command::new("explorer")
-                .arg(format!("/select,\"{}\"", path))
-                .spawn()
-                .ok();
+            // ⚠ explorer 的 /select 与路径必须在同一个参数里（逗号紧跟路径）。
+            // 且必须用 raw_arg：普通 .arg 会把内嵌引号转义成 \" 导致 explorer 解析失败
+            // （两层坑：先拆参数错、后转义错，都表现为"打开路径不对"）
+            #[cfg(windows)]
+            use std::os::windows::process::CommandExt;
+            #[cfg(windows)]
+            {
+                Command::new("explorer")
+                    .raw_arg(format!("/select,\"{}\"", path))
+                    .spawn()
+                    .ok();
+            }
+            #[cfg(not(windows))]
+            {
+                let parent = std::path::Path::new(&path)
+                    .parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_default();
+                Command::new("xdg-open").arg(parent).spawn().ok();
+            }
         } else {
             let parent = std::path::Path::new(&path)
                 .parent()
