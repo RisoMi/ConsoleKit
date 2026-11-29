@@ -309,6 +309,7 @@ watch(
   (p) => {
     if (!p) return
     syncProgressId = toasts.value?.upsertProgress({
+      id: syncProgressId ?? undefined,
       title: `同步 ${p.target}`,
       done: p.done,
       total: p.total,

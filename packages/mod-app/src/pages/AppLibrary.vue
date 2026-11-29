@@ -92,6 +92,7 @@ watch(
   (p) => {
     if (!p) return
     progressId = toasts.value?.upsertProgress({
+      id: progressId ?? undefined,
       title: '导入文件',
       done: p.done,
       total: p.total,
@@ -120,7 +121,10 @@ watch(
   () => store.scanProgress,
   (p) => {
     if (!p) return
+    // ⚠ 必须回传 id：upsertProgress 只有带 id 才更新已有条目，
+    // 否则每个进度事件都会新建一条（表现为"进度条出现多个"）
     scanProgressId = toasts.value?.upsertProgress({
+      id: scanProgressId ?? undefined,
       title: '扫描本机应用',
       done: p.done,
       total: p.total,
