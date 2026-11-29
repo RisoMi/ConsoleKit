@@ -1,8 +1,8 @@
 <script setup lang="ts">
 /**
- * A-01 应用库（M2）：三视图切换（图标 / 列表 / 分组）+ A-02 编辑抽屉。
- * brief 定稿：分组是容器语义，升格为视图；分组视图不出现分类 pill；
- * 页面头主操作随视图变化（图标/列表 → 添加应用；分组 → 新建分组 / 整理分组）。
+ * A-01 应用库（M5+）：两视图（图标 / 列表）+ A-02 编辑抽屉。
+ * 分类体系统一走 group 归属（右键菜单「分类▸」/ 多选归类 / 抽屉下拉 / pill 拖归类），
+ * 分组视图与吸附成组手势已移除（Lei 定稿：不需要分组）。
  */
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -16,23 +16,21 @@ const route = useRoute()
 const store = useAppStore()
 
 // ---------------- 视图状态 ----------------
-type ViewMode = 'icon' | 'list' | 'group'
+type ViewMode = 'icon' | 'list'
 const views: Array<{ id: ViewMode; label: string }> = [
   { id: 'icon', label: '图标' },
   { id: 'list', label: '列表' },
-  { id: 'group', label: '分组' },
 ]
 const viewMode = ref<ViewMode>('icon')
 const activeCategory = ref<string>('全部')
 const query = ref('')
-const groupQuery = ref('')
-const groupSort = ref<'name' | 'count'>('name')
-/** 分组视图钻入：当前查看的组 */
-const selectedGroupId = ref<number | null>(null)
-/** 整理分组模式（组卡出现删除钮） */
-const managing = ref(false)
-const newGroupOpen = ref(false)
-const newGroupName = ref('')
+
+// F-02 右键菜单「分类」子菜单 + 新建分类对话框
+const ctxSub = ref<'category' | null>(null)
+const newCatDialog = ref(false)
+const newCatName = ref('')
+/** 新建分类后自动归类到该分类的应用（从右键菜单进入时记录） */
+const newCatPendingApp = ref<AppRow | null>(null)
 
 // A-02 编辑抽屉
 const drawerOpen = ref(false)
@@ -47,7 +45,6 @@ const form = ref({
   groupId: undefined as number | undefined,
 })
 const confirmDelete = ref<AppRow | null>(null)
-const confirmGroup = ref<{ id: number; name: string } | null>(null)
 
 // ---------------- F-05 拖入导入 ----------------
 const dropActive = ref(false)
@@ -157,55 +154,8 @@ const filtered = computed(() =>
   })
 )
 
-// ---------------- 分组视图 ----------------
-const groupCards = computed(() => {
-  const q = groupQuery.value.trim().toLowerCase()
-  const list = store.groups
-    .filter((g) => !q || g.name.toLowerCase().includes(q))
-    .map((g) => {
-      const members = store.items.filter((it) => it.groupId === g.id)
-      const latest = Math.max(0, ...members.map((m) => m.lastUsedAt ?? 0))
-      return { ...g, count: members.length, latest: latest || null }
-    })
-  return groupSort.value === 'name'
-    ? [...list].sort((a, b) => a.name.localeCompare(b.name))
-    : [...list].sort((a, b) => b.count - a.count)
-})
-
-const selectedGroup = computed(
-  () => store.groups.find((g) => g.id === selectedGroupId.value) ?? null
-)
-
-const groupApps = computed(() =>
-  selectedGroupId.value === null
-    ? []
-    : store.items.filter((it) => it.groupId === selectedGroupId.value)
-)
-
-function openGroup(id: number) {
-  if (managing.value) return
-  selectedGroupId.value = id
-}
-
-function exitGroup() {
-  selectedGroupId.value = null
-}
-
-async function createGroup() {
-  const name = newGroupName.value.trim()
-  if (!name) return
-  await store.groupCreate(name)
-  newGroupName.value = ''
-  newGroupOpen.value = false
-}
-
-async function confirmGroupYes() {
-  if (confirmGroup.value) await store.groupDelete(confirmGroup.value.id)
-  confirmGroup.value = null
-}
-
 // ---------------- A-02 抽屉 ----------------
-function openEditor(item?: AppRow, presetGroupId?: number) {
+function openEditor(item?: AppRow) {
   form.value = item
     ? {
         id: item.id,
@@ -227,7 +177,6 @@ function openEditor(item?: AppRow, presetGroupId?: number) {
         favorite: false,
         groupId: undefined,
       }
-  if (presetGroupId != null) form.value.groupId = presetGroupId
   drawerOpen.value = true
 }
 
@@ -245,10 +194,8 @@ async function saveDrawer() {
   drawerOpen.value = false
 }
 
-/** 页面头返回：钻入分组时回分组列表，否则回工作台 */
 function onBack() {
-  if (selectedGroupId.value !== null) exitGroup()
-  else router.push('/')
+  router.push('/')
 }
 
 async function confirmDeleteYes() {
@@ -280,18 +227,7 @@ function dotClass(ms: number | null): string {
 
 // ---------------- 拖拽（M2 迭代二） ----------------
 const dragId = ref<number | null>(null)
-const magnetTarget = ref<number | null>(null)
 const dropPill = ref<string | null>(null)
-const dropGroup = ref<number | null>(null)
-let magnetTimer: number | null = null
-
-function clearMagnet() {
-  if (magnetTimer !== null) {
-    clearTimeout(magnetTimer)
-    magnetTimer = null
-  }
-  magnetTarget.value = null
-}
 
 function onCardDragStart(e: DragEvent, it: AppRow) {
   dragId.value = it.id
@@ -304,39 +240,45 @@ function onCardDragStart(e: DragEvent, it: AppRow) {
 function onCardDragEnd() {
   dragId.value = null
   dropPill.value = null
-  dropGroup.value = null
-  clearMagnet()
 }
 
-/** 拖到另一卡：悬停期间给磁吸视觉，停满 650ms 吸附成组（brief A-01 手感参数） */
+/** 拖到另一卡：悬停允许放置（吸附成组手势已随分组移除，拖拽只剩排序） */
 function onCardDragOver(e: DragEvent, it: AppRow) {
   if (dragId.value === null || dragId.value === it.id) return
   e.preventDefault()
   if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
-  if (magnetTarget.value !== it.id) {
-    clearMagnet()
-    magnetTarget.value = it.id
-    magnetTimer = window.setTimeout(() => {
-      const drag = store.items.find((x) => x.id === dragId.value)
-      clearMagnet()
-      dragId.value = null
-      if (!drag) return
-      void (async () => {
-        const gid = await store.groupCreate(`${it.name} 组`)
-        await store.groupAssign([drag.id, it.id], gid)
-      })()
-    }, 650)
+}
+
+/** 分类 pill（动态）：全部 + 已建分类 + 未分类 + 收藏 */
+const categoryPills = computed(() => [
+  { key: '全部', label: '全部' },
+  ...store.groups.map((g) => ({ key: String(g.id), label: g.name })),
+  { key: '未分类', label: '未分类' },
+  { key: '收藏', label: '收藏' },
+])
+
+/** 拖到分类 pill 归类：收藏 → 收藏；分类 → 归入；未分类 → 移出 */
+function onPillDrop(e: DragEvent, key: string) {
+  e.preventDefault()
+  const id = dragId.value
+  dragId.value = null
+  dropPill.value = null
+  if (id === null) return
+  if (key === '收藏') {
+    void store.setFavorite(id, true)
+  } else if (key === '未分类') {
+    void store.groupAssign([id], null)
+  } else if (key !== '全部') {
+    void store.groupAssign([id], Number(key))
   }
 }
 
-/** 未满 650ms 松手 = 排序（移到目标位置） */
+/** 松手 = 排序（移到目标位置） */
 function onCardDrop(e: DragEvent, it: AppRow) {
   e.preventDefault()
   const from = dragId.value
   dragId.value = null
   dropPill.value = null
-  dropGroup.value = null
-  clearMagnet()
   if (from === null || from === it.id) return
   reorder(from, it.id)
 }
@@ -350,50 +292,27 @@ function reorder(drag: number, target: number) {
   void store.setOrder(ids)
 }
 
-/** 拖到分类 pill 归类：收藏 → 收藏；未分类 → 清分类 */
-function onPillDrop(e: DragEvent, c: string) {
-  e.preventDefault()
-  const id = dragId.value
-  dragId.value = null
-  dropPill.value = null
-  clearMagnet()
-  if (id === null) return
-  const it = store.items.find((x) => x.id === id)
-  if (!it) return
-  if (c === '收藏') {
-    void store.setFavorite(id, true)
-  } else if (c === '未分类') {
-    void store.upsert({
-      id: it.id,
-      name: it.name,
-      path: it.path,
-      args: it.args ?? undefined,
-      workdir: it.workdir ?? undefined,
-      favorite: it.favorite,
-      groupId: it.groupId ?? undefined,
-      category: undefined,
-    })
-  }
-}
-
-/** F-02 右键菜单（应用卡）：启动 / 定位 / 编辑 / 删除 */
+/** F-02 右键菜单（应用卡）：启动 / 分类▸ / 定位 / 编辑 / 删除 */
 const ctxMenu = ref<{ x: number; y: number; item: AppRow } | null>(null)
 
 function openCtxMenu(e: MouseEvent, it: AppRow) {
   ctxMenu.value = {
-    x: Math.min(e.clientX, window.innerWidth - 160),
-    y: Math.min(e.clientY, window.innerHeight - 160),
+    x: Math.min(e.clientX, window.innerWidth - 180),
+    y: Math.min(e.clientY, window.innerHeight - 240),
     item: it,
   }
+  ctxSub.value = null
 }
 
 function closeCtxMenu() {
   ctxMenu.value = null
+  ctxSub.value = null
 }
 
 function ctxRun(action: 'launch' | 'reveal' | 'edit' | 'remove') {
   const it = ctxMenu.value?.item
   ctxMenu.value = null
+  ctxSub.value = null
   if (!it) return
   if (action === 'launch') void store.launch(it.id)
   else if (action === 'reveal') void store.reveal(it.id)
@@ -401,15 +320,26 @@ function ctxRun(action: 'launch' | 'reveal' | 'edit' | 'remove') {
   else confirmDelete.value = it
 }
 
-/** 拖到分组卡归类 */
-function onGroupDrop(e: DragEvent, gid: number) {
-  e.preventDefault()
-  const id = dragId.value
-  dragId.value = null
-  dropGroup.value = null
-  clearMagnet()
-  if (id === null) return
-  void store.groupAssign([id], gid)
+/** 归类到指定分类（右键菜单「分类▸」点击） */
+async function ctxAssignTo(groupId: number | null) {
+  const it = ctxMenu.value?.item
+  ctxMenu.value = null
+  ctxSub.value = null
+  if (!it) return
+  await store.groupAssign([it.id], groupId)
+}
+
+/** 新建分类（可携带待归类应用：创建后自动归入） */
+async function createCategory() {
+  const name = newCatName.value.trim()
+  if (!name) return
+  const gid = await store.groupCreate(name)
+  const pending = newCatPendingApp.value
+  if (pending) await store.groupAssign([pending.id], gid)
+  newCatDialog.value = false
+  newCatName.value = ''
+  newCatPendingApp.value = null
+  toasts.value?.pushToast({ tone: 'success', title: '分类已创建', subtitle: name })
 }
 
 // ---------------- A-03 多选（长按 450ms 进入；brief 手感参数） ----------------
@@ -419,7 +349,7 @@ let pressTimer: number | null = null
 let suppressClick = false
 
 function startLongPress(it: AppRow) {
-  if (store.selecting || drawerOpen.value || newGroupOpen.value) return
+  if (store.selecting || drawerOpen.value) return
   suppressClick = false
   pressTimer = window.setTimeout(() => {
     suppressClick = true
@@ -492,16 +422,12 @@ async function batchRemoveYes() {
   confirmBatchRemove.value = false
 }
 
-/** 归组下拉：选中即批量归组 */
+/** 分类下拉：选中即批量归类 */
 const assignTarget = ref<string>('')
 function onAssignChange() {
   const v = assignTarget.value
   assignTarget.value = ''
   if (!v) return
-  if (v === '__new__') {
-    newGroupOpen.value = true
-    return
-  }
   void store.batchAssign(Number(v))
 }
 </script>
@@ -510,18 +436,12 @@ function onAssignChange() {
   <div class="app-page">
     <PageHeader
       title="应用"
-      :count="viewMode === 'group' && !selectedGroupId ? `${store.groups.length} 组` : `${store.items.length} 个`"
-      :back-label="selectedGroupId ? '分组列表' : '工作台'"
+      :count="`${store.items.length} 个`"
+      back-label="工作台"
       @back="onBack"
     >
       <template #actions>
-        <template v-if="viewMode === 'group' && !selectedGroupId">
-          <button class="btn ghost" type="button" @click="managing = !managing">
-            {{ managing ? '完成整理' : '整理分组' }}
-          </button>
-          <button class="btn ghost" type="button" @click="newGroupOpen = true">新建分组</button>
-        </template>
-        <template v-else>
+        <template>
           <button
             class="btn ghost"
             type="button"
@@ -535,10 +455,10 @@ function onAssignChange() {
       </template>
     </PageHeader>
 
-    <!-- 筛选条：形态随视图变化（brief 定稿：分组视图不出现分类 pill） -->
+    <!-- 筛选条 -->
     <FilterBar
-      :placeholder="viewMode === 'group' ? '搜索分组' : '搜索应用'"
-      @search="(v: string) => (viewMode === 'group' ? (groupQuery = v) : (query = v))"
+      placeholder="搜索应用"
+      @search="(v: string) => (query = v)"
     >
       <template #left>
         <!-- 视图切换：筛选条最左（brief A-01） -->
@@ -549,33 +469,25 @@ function onAssignChange() {
             class="seg-item"
             :class="{ active: viewMode === v.id }"
             type="button"
-            @click="viewMode = v.id; selectedGroupId = null; managing = false"
+            @click="viewMode = v.id"
           >
             {{ v.label }}
           </button>
         </div>
 
-        <template v-if="viewMode === 'group'">
-          <select v-model="groupSort" class="sort">
-            <option value="name">按名称</option>
-            <option value="count">按数量</option>
-          </select>
-        </template>
-        <template v-else>
-          <button
-            v-for="c in ['全部', '未分类', '收藏']"
-            :key="c"
+        <button
+            v-for="c in categoryPills"
+            :key="c.key"
             class="pill"
-            :class="{ active: activeCategory === c, 'drop-hover': dropPill === c }"
+            :class="{ active: activeCategory === c.key, 'drop-hover': dropPill === c.key }"
             type="button"
-            @click="activeCategory = c"
-            @dragover="if (dragId !== null && c !== '全部') { $event.preventDefault(); if ($event.dataTransfer) $event.dataTransfer.dropEffect = 'move'; dropPill = c }"
+            @click="activeCategory = c.key"
+            @dragover="if (dragId !== null && c.key !== '全部') { $event.preventDefault(); if ($event.dataTransfer) $event.dataTransfer.dropEffect = 'move'; dropPill = c.key }"
             @dragleave="dropPill = null"
-            @drop="onPillDrop($event, c)"
+            @drop="onPillDrop($event, c.key)"
           >
-            {{ c }}
+            {{ c.label }}
           </button>
-        </template>
       </template>
     </FilterBar>
 
@@ -591,7 +503,6 @@ function onAssignChange() {
         class="card"
         :class="{
           launching: store.launching === it.id,
-          magnet: magnetTarget === it.id,
           checked: store.selecting && store.selected.includes(it.id),
           jitter: store.selecting,
         }"
@@ -599,7 +510,6 @@ function onAssignChange() {
         @dragstart="onCardDragStart($event, it)"
         @dragend="onCardDragEnd"
         @dragover="onCardDragOver($event, it)"
-        @dragleave="clearMagnet"
         @drop="onCardDrop($event, it)"
         @pointerdown="startLongPress(it)"
         @pointerup="cancelLongPress"
@@ -657,9 +567,8 @@ function onAssignChange() {
       </button>
       <span class="batch-count">已选 {{ store.selected.length }} 项</span>
       <select class="assign" :value="assignTarget" @change="onAssignChange" :disabled="store.selected.length === 0">
-        <option value="">归组…</option>
+        <option value="">归类…</option>
         <option v-for="g in store.groups" :key="g.id" :value="String(g.id)">{{ g.name }}</option>
-        <option value="__new__">新建分组…</option>
       </select>
       <button
         class="mini"
@@ -667,7 +576,7 @@ function onAssignChange() {
         :disabled="store.selected.length === 0"
         @click="store.batchAssign(null)"
       >
-        移出分组
+        移出分类
       </button>
       <button
         class="mini"
@@ -716,130 +625,6 @@ function onAssignChange() {
       <div v-if="filtered.length === 0 && !store.loading" class="empty">没有匹配的应用。</div>
     </div>
 
-    <!-- ===================== 分组视图：组列表 ===================== -->
-    <div v-else-if="viewMode === 'group' && !selectedGroupId" class="groups">
-      <div
-        v-for="g in groupCards"
-        :key="g.id"
-        class="gcard"
-        :class="{ 'drop-hover': dropGroup === g.id }"
-        @dblclick="openGroup(g.id)"
-        @click="openGroup(g.id)"
-        @dragover="if (dragId !== null) { $event.preventDefault(); if ($event.dataTransfer) $event.dataTransfer.dropEffect = 'move'; dropGroup = g.id }"
-        @dragleave="dropGroup = null"
-        @drop="onGroupDrop($event, g.id)"
-      >
-        <div class="gcard-top">
-          <svg class="folder" width="40" height="40" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <path d="M6 16c0-1.7 1.3-3 3-3h5.4l3.4 3.4h20.2c1.7 0 3 1.3 3 3V32c0 1.7-1.3 3-3 3H9c-1.7 0-3-1.3-3-3V16Z" fill="#DE8B2E" fill-opacity="0.85" />
-            <path d="M6 20h36v-0.6c0-1.7-1.3-3-3-3H6V20Z" fill="#FFFFFF" fill-opacity="0.25" />
-          </svg>
-          <span class="gcount">{{ g.count }} 个应用</span>
-          <button
-            v-if="managing"
-            class="mini danger"
-            type="button"
-            @click.stop="confirmGroup = { id: g.id, name: g.name }"
-          >
-            删除
-          </button>
-        </div>
-        <span class="gcard-name">{{ g.name }}</span>
-        <span class="gcard-sub">最近使用 {{ fmtTime(g.latest) }}</span>
-      </div>
-
-      <div v-if="!managing" class="gcard add" @click="newGroupOpen = true">
-        <span class="plus">＋</span>
-        <span class="gcard-name muted">新建分组</span>
-      </div>
-
-      <div v-if="groupCards.length === 0 && !store.loading" class="empty">
-        还没有分组。点「新建分组」创建第一个。
-      </div>
-    </div>
-
-    <!-- ===================== 分组视图：钻入组内容 ===================== -->
-    <div v-else-if="viewMode === 'group' && selectedGroupId" class="group-detail">
-      <div class="crumb">
-        <button class="link" type="button" @click="exitGroup">‹ 返回分组</button>
-        <span class="crumb-name">{{ selectedGroup?.name }}</span>
-        <span class="badge">{{ groupApps.length }} 个应用</span>
-        <span class="spacer2" />
-        <button class="btn ghost" type="button" @click="openEditor(undefined, selectedGroupId)">添加应用到此组</button>
-      </div>
-      <div class="grid">
-        <div
-          v-for="it in groupApps"
-          :key="it.id"
-          class="card"
-          :class="{
-            launching: store.launching === it.id,
-            magnet: magnetTarget === it.id,
-            checked: store.selecting && store.selected.includes(it.id),
-            jitter: store.selecting,
-          }"
-          :draggable="!store.selecting"
-          @dragstart="onCardDragStart($event, it)"
-          @dragend="onCardDragEnd"
-          @dragover="onCardDragOver($event, it)"
-          @dragleave="clearMagnet"
-          @drop="onCardDrop($event, it)"
-          @pointerdown="startLongPress(it)"
-          @pointerup="cancelLongPress"
-          @pointerleave="cancelLongPress"
-          @click="onCardClick(it)"
-          @dblclick="!store.selecting && store.launch(it.id)"
-        >
-          <span class="checkbox" :class="{ on: store.selected.includes(it.id) }" v-if="store.selecting" />
-          <img v-if="store.icons[it.id]" class="icon icon-img" :src="store.icons[it.id]" alt="" draggable="false" />
-          <span v-else class="icon" :style="{ background: letterColor(it.name) }">{{ it.name.slice(0, 1) }}</span>
-          <span class="card-name">{{ it.name }}</span>
-            <button
-            class="star"
-            :class="{ on: it.favorite }"
-            type="button"
-            @click.stop="store.setFavorite(it.id, !it.favorite)"
-          >
-            ★
-          </button>
-          <div class="card-actions" @click.stop>
-            <button class="mini" type="button" @click="store.reveal(it.id)">定位</button>
-            <button class="mini" type="button" @click="openEditor(it)">编辑</button>
-            <button class="mini danger" type="button" @click="confirmDelete = it">删除</button>
-          </div>
-        </div>
-        <div class="card add" @click="openEditor(undefined, selectedGroupId)">
-          <span class="plus">＋</span>
-          <span class="card-name muted">添加应用</span>
-        </div>
-        <div v-if="groupApps.length === 0" class="empty">这个组还是空的。</div>
-      </div>
-    </div>
-
-    <!-- 新建分组弹窗 -->
-    <Teleport to="body">
-      <div v-if="newGroupOpen" class="scrim" @click.self="newGroupOpen = false">
-        <div class="mini-dialog">
-          <div class="drawer-head">
-            <h2>新建分组</h2>
-          </div>
-          <label class="field">
-            <span>分组名</span>
-            <input
-              v-model="newGroupName"
-              type="text"
-              placeholder="前端开发"
-              @keydown.enter="createGroup"
-            />
-          </label>
-          <div class="mini-foot">
-            <button class="btn ghost" type="button" @click="newGroupOpen = false">取消</button>
-            <button class="btn primary" type="button" @click="createGroup">创建</button>
-          </div>
-        </div>
-      </div>
-    </Teleport>
-
     <!-- A-02 编辑抽屉 -->
     <Teleport to="body">
       <div v-if="drawerOpen" class="scrim" @click.self="drawerOpen = false">
@@ -866,12 +651,8 @@ function onAssignChange() {
           </label>
           <label class="field">
             <span>分类</span>
-            <input v-model="form.category" type="text" placeholder="前端开发" />
-          </label>
-          <label class="field">
-            <span>分组</span>
             <select v-model="form.groupId">
-              <option :value="undefined">未分组</option>
+              <option :value="undefined">未分类</option>
               <option v-for="g in store.groups" :key="g.id" :value="g.id">{{ g.name }}</option>
             </select>
           </label>
@@ -907,16 +688,6 @@ function onAssignChange() {
     />
 
     <ConfirmDialog
-      :open="confirmGroup !== null"
-      :title="`删除分组「${confirmGroup?.name ?? ''}」？`"
-      :description="`分组内的应用不会被删除，它们将回到「未分组」。`"
-      confirm-text="删除分组"
-      danger
-      @confirm="confirmGroupYes"
-      @cancel="confirmGroup = null"
-    />
-
-    <ConfirmDialog
       :open="confirmBatchRemove"
       :title="`删除 ${store.selected.length} 项？`"
       :description="`将从应用库移除选中的 ${store.selected.length} 项记录。只移除记录，不删除磁盘上的文件。`"
@@ -931,11 +702,70 @@ function onAssignChange() {
       @cancel="confirmBatchRemove = false"
     />
 
+    <!-- 新建分类对话框（右键菜单「＋ 新建分类…」入口） -->
+    <Teleport to="body">
+      <div v-if="newCatDialog" class="scrim" @click.self="newCatDialog = false">
+        <div class="cat-dialog">
+          <div class="insp-head">
+            <h2>新建分类</h2>
+          </div>
+          <input
+            v-model="newCatName"
+            class="cat-input"
+            type="text"
+            placeholder="分类名称"
+            autofocus
+            @keydown.enter="createCategory"
+          />
+          <div v-if="newCatPendingApp" class="cat-hint">
+            创建后将把「{{ newCatPendingApp.name }}」归入该分类。
+          </div>
+          <div class="wz-actions">
+            <button class="mini" type="button" @click="newCatDialog = false">取消</button>
+            <button class="btn primary" type="button" :disabled="!newCatName.trim()" @click="createCategory">
+              创建
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+
     <!-- F-02 右键菜单（边界收拢避免溢出屏幕） -->
     <Teleport to="body">
       <div v-if="ctxMenu" class="ctx-scrim" @click="closeCtxMenu" @contextmenu.prevent="closeCtxMenu">
         <div class="ctx-menu" :style="{ left: `${ctxMenu.x}px`, top: `${ctxMenu.y}px` }">
           <button class="ctx-item" type="button" @click="ctxRun('launch')">启动</button>
+          <button
+            class="ctx-item has-sub"
+            type="button"
+            @click.stop="ctxSub = ctxSub === 'category' ? null : 'category'"
+          >
+            分类<span class="sub-arrow">▸</span>
+          </button>
+          <!-- 分类子菜单：现有分类 / 新建 / 移出 -->
+          <div v-if="ctxSub === 'category'" class="ctx-sub">
+            <button
+              v-for="g in store.groups"
+              :key="g.id"
+              class="ctx-item"
+              :class="{ on: ctxMenu.item.groupId === g.id }"
+              type="button"
+              @click.stop="ctxAssignTo(g.id)"
+            >
+              {{ g.name }}
+            </button>
+            <button class="ctx-item" type="button" @click.stop="newCatPendingApp = ctxMenu.item; ctxSub = null; newCatDialog = true">
+              ＋ 新建分类…
+            </button>
+            <button
+              v-if="ctxMenu.item.groupId !== null"
+              class="ctx-item muted"
+              type="button"
+              @click.stop="ctxAssignTo(null)"
+            >
+              移出分类
+            </button>
+          </div>
           <button class="ctx-item" type="button" @click="ctxRun('reveal')">在资源管理器中显示</button>
           <button class="ctx-item" type="button" @click="ctxRun('edit')">编辑…</button>
           <button class="ctx-item danger" type="button" @click="ctxRun('remove')">删除…</button>
@@ -952,7 +782,7 @@ function onAssignChange() {
         <span class="marquee right" />
         <div class="drop-pill">
           <span class="drop-plus">＋</span>
-          <span>松开即可添加{{ selectedGroupId ? `到「${selectedGroup?.name}」` : '' }}</span>
+          <span>松开即可添加</span>
           <b>{{ dropCount }} 项</b>
         </div>
       </div>
@@ -1115,10 +945,6 @@ function onAssignChange() {
   box-shadow: none;
 }
 /* 拖拽视觉 */
-.card.magnet {
-  outline: 2px solid var(--ck-accent);
-  outline-offset: 2px;
-}
 .pill.drop-hover,
 .gcard.drop-hover {
   outline: 2px dashed var(--ck-accent);
@@ -1222,6 +1048,53 @@ function onAssignChange() {
 .ctx-item:hover {
   background: var(--ck-accent-soft);
   color: var(--ck-accent);
+}
+.ctx-item.has-sub {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.sub-arrow {
+  font-size: 10px;
+  color: var(--ck-on-surface-3);
+}
+.ctx-sub {
+  margin: 2px 0 2px 12px;
+  padding-left: 4px;
+  border-left: 2px solid var(--ck-line);
+  display: flex;
+  flex-direction: column;
+}
+.ctx-item.on {
+  color: var(--ck-accent);
+}
+.ctx-item.muted {
+  color: var(--ck-on-surface-3);
+}
+.cat-dialog {
+  width: 360px;
+  border-radius: var(--ck-radius-xl);
+  background: var(--ck-panel);
+  border: 1px solid var(--ck-line-strong);
+  box-shadow: var(--ck-shadow-e3);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.cat-input {
+  height: 34px;
+  border: 1px solid var(--ck-line);
+  border-radius: var(--ck-radius-m);
+  background: var(--ck-panel-sunken);
+  color: var(--ck-on-surface);
+  padding: 0 12px;
+  font-size: 13px;
+  outline: none;
+}
+.cat-hint {
+  font-size: 11px;
+  color: var(--ck-on-surface-3);
 }
 .ctx-item.danger {
   color: var(--ck-danger);
@@ -1375,68 +1248,7 @@ function onAssignChange() {
   font-family: var(--ck-mono);
 }
 
-/* 分组视图（brief：4 列 × 263 卡，末尾新建分组卡） */
-.groups {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 16px;
-  overflow: auto;
-  align-content: start;
-  flex: 1;
-}
-.gcard {
-  height: 263px;
-  border-radius: var(--ck-radius-xl);
-  background: var(--ck-panel);
-  border: 1px solid var(--ck-line);
-  box-shadow: var(--ck-shadow-e1);
-  padding: 16px;
-  display: flex;
-  flex-direction: column;
-  cursor: default;
-}
-.gcard:hover {
-  box-shadow: var(--ck-shadow-e2);
-}
-.gcard.add {
-  border-style: dashed;
-  background: transparent;
-  box-shadow: none;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-}
-.gcard-top {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-}
-.folder {
-  border-radius: 8px;
-}
-.gcount {
-  font-size: 10px;
-  color: var(--ck-on-surface-3);
-}
-.gcard-name {
-  margin-top: auto;
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--ck-on-surface);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.gcard-name.muted {
-  font-weight: 400;
-  color: var(--ck-on-surface-3);
-}
-.gcard-sub {
-  margin-top: 4px;
-  font-size: 11px;
-  color: var(--ck-on-surface-3);
-}
-
+/* 分组视图样式已随分组功能移除 */
 /* 钻入组内容 */
 .crumb {
   display: flex;
