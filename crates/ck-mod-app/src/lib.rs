@@ -254,7 +254,7 @@ impl AppHandle {
             .map(|t| t.to_string_lossy().to_string())
             .filter(|t| std::path::Path::new(t).exists())
             .unwrap_or_else(|| original.clone());
-        let path = resolved;
+        let path = normalize_path(&resolved);
         if cfg!(target_os = "macos") {
             Command::new("open").arg("-R").arg(&path).spawn().ok();
         } else if cfg!(windows) {
@@ -265,8 +265,9 @@ impl AppHandle {
             use std::os::windows::process::CommandExt;
             #[cfg(windows)]
             {
+                // 传 explorer 前必须最终确认反斜杠（斜杠会被当开关）
                 Command::new("explorer")
-                    .raw_arg(format!("/select,\"{}\"", path))
+                    .raw_arg(format!("/select,\"{}\"", normalize_path(&path)))
                     .spawn()
                     .ok();
             }
@@ -368,6 +369,10 @@ impl AppHandle {
             for d in &dirs {
                 collect_entries(d, 3, &mut raw);
             }
+            // 入库/比较前统一路径形态（消除混合斜杠造成的"同应用两条记录"）
+            for (_, path) in raw.iter_mut() {
+                *path = normalize_path(path);
+            }
 
             // 解析真实目标 + 过滤卸载器/setup/坏快捷方式 + 按目标去重
             let mut seen_targets: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -378,7 +383,7 @@ impl AppHandle {
                 }
                 let target = handle
                     .resolve_icon_source(&path)
-                    .map(|t| t.to_string_lossy().to_string())
+                    .map(|t| normalize_path(&t.to_string_lossy()))
                     .unwrap_or_else(|| path.clone());
                 // 坏快捷方式：目标不存在（.lnk 解析失败也归此类，保留 lnk 自身以便用户可见）
                 let exists = std::path::Path::new(&target).exists();
@@ -423,6 +428,35 @@ impl AppHandle {
                     &serde_json::json!({ "done": (i + 1) as u64, "total": total, "name": name }),
                 );
             }
+            // 修正历史记录里的混合斜杠（旧版本 join 造成的脏数据）
+            let old_rows: Vec<(i64, String, Option<String>)> = handle
+                .db
+                .with_conn(|conn| {
+                    let mut stmt = conn
+                        .prepare("SELECT id, path, target_path FROM app_items")
+                        .map_err(|e| KernelError::Db(e.to_string()))?;
+                    let rows = stmt
+                        .query_map([], |r| {
+                            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                        })?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok(rows)
+                })
+                .unwrap_or_default();
+            for (id, path, target) in old_rows {
+                let np = normalize_path(&path);
+                let nt = target.as_deref().map(normalize_path);
+                if np != path || nt.as_deref() != target.as_deref() {
+                    let _ = handle.db.with_conn(|conn| {
+                        conn.execute(
+                            "UPDATE app_items SET path=?1, target_path=?2 WHERE id=?3",
+                            rusqlite::params![np, nt, id],
+                        )
+                        .map_err(|e| KernelError::Db(e.to_string()))
+                    });
+                }
+            }
+
             // 清理历史重复（旧版本扫描留下的同目标多条记录），保最早一条
             let _ = handle.db.with_conn(|conn| {
                 conn.execute(
@@ -676,6 +710,20 @@ fn shellexpand_home(path: &str) -> String {
 
 // ---------------- 扫描本机（O-01 首启引导 / 手动扫描） ----------------
 
+/// 路径规范化：Windows 下统一反斜杠并去掉 \\?\ 前缀。
+/// ⚠ 混合斜杠会让 explorer 把 `/Windows` 这类片段当命令行开关，
+/// /select 失效 → 打开默认目录（实机：C:\ProgramData\Microsoft/Windows/...）
+fn normalize_path(input: &str) -> String {
+    let mut out = input.replace('/', "\\");
+    #[cfg(windows)]
+    {
+        if let Some(rest) = out.strip_prefix("\\\\?\\") {
+            out = rest.to_string();
+        }
+    }
+    out
+}
+
 /// 展开 Windows 风格 %VAR% 环境变量（lnk 的 target 常写成 %ProgramFiles%\App\x.exe）
 fn expand_env_vars(input: &str) -> String {
     if !input.contains('%') {
@@ -784,7 +832,13 @@ fn default_scan_dirs() -> Vec<PathBuf> {
         );
     }
     if let Some(ad) = std::env::var_os("APPDATA") {
-        v.push(PathBuf::from(ad).join("Microsoft/Windows/Start Menu/Programs"));
+        v.push(
+        PathBuf::from(ad)
+            .join("Microsoft")
+            .join("Windows")
+            .join("Start Menu")
+            .join("Programs"),
+    );
     }
     if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
         v.push(PathBuf::from(home).join("Desktop"));
@@ -1155,6 +1209,16 @@ mod tests {
         assert!(!names.iter().any(|n| n.contains("readme")), "non-shortcut files excluded");
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// 路径规范化：混合斜杠 → 全反斜杠（explorer /select 才认）
+    #[test]
+    fn normalize_path_works() {
+        assert_eq!(
+            normalize_path("C:\\ProgramData\\Microsoft/Windows/Start Menu\\x.lnk"),
+            "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\x.lnk"
+        );
+        assert_eq!(normalize_path("D:/a/b/c.exe"), "D:\\a\\b\\c.exe");
     }
 
     /// 环境变量展开：lnk 目标里的 %VAR% 必须替换（否则 explorer 打开默认目录）
