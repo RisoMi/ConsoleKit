@@ -623,11 +623,6 @@ function onAssignChange() {
         >
           ★
         </button>
-        <div v-if="!store.selecting" class="card-actions" @click.stop>
-          <button class="mini" type="button" @click="store.reveal(it.id)">定位</button>
-          <button class="mini" type="button" @click="openEditor(it)">编辑</button>
-          <button class="mini danger" type="button" @click="confirmDelete = it">删除</button>
-        </div>
       </div>
       <div class="card add" @click="openEditor()">
         <span class="plus">＋</span>
@@ -1102,19 +1097,6 @@ function onAssignChange() {
 }
 .star.on {
   color: #de8b2e;
-}
-.card-actions {
-  position: absolute;
-  bottom: 4px;
-  left: 0;
-  right: 0;
-  display: flex;
-  justify-content: center;
-  gap: 4px;
-  opacity: 0;
-}
-.card:hover .card-actions {
-  opacity: 1;
 }
 .mini {
   height: 20px;
