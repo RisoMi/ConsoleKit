@@ -154,12 +154,21 @@ fn shell_pick_file(
     ext: String,
 ) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
+    let exts: Vec<&str> = ext.split(',').map(|e| e.trim()).filter(|e| !e.is_empty()).collect();
     let picked = app
         .dialog()
         .file()
-        .add_filter(&title, &[&ext])
+        .add_filter(&title, &exts)
         .blocking_pick_file();
     Ok(picked.map(|f| f.to_string()))
+}
+
+/// 目录选择器（技能来源管理「添加目录」用）
+#[tauri::command]
+fn shell_pick_dir(app: tauri::AppHandle, title: String) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let picked = app.dialog().file().set_title(&title).blocking_pick_folder();
+    Ok(picked.map(|p| p.to_string()))
 }
 
 /// 在资源管理器中打开目录（Windows 优先；跨平台走 explorer/open/xdg-open）
@@ -315,7 +324,8 @@ fn main() {
             shell_config_set,
             shell_info,
             shell_reveal,
-            shell_pick_file
+            shell_pick_file,
+            shell_pick_dir
         ])
         .run(tauri::generate_context!())
         .expect("error while running consolekit");

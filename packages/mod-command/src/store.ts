@@ -12,6 +12,16 @@ export interface CommandRow {
   category: string | null
   workdir: string | null
   dependsOn: number | null
+  /** 运行 shell：'' 默认（win powershell / unix zsh）、cmd、powershell、zsh */
+  shell: string | null
+  envProfileId: number | null
+}
+
+export interface EnvProfile {
+  id: number
+  name: string
+  /** JSON 字符串：{"KEY":"VALUE"} */
+  vars: string
 }
 
 export interface RunRow {
@@ -35,6 +45,7 @@ export interface ChainProgress {
 interface ListPayload {
   items: CommandRow[]
   runs: RunRow[]
+  envProfiles?: EnvProfile[]
 }
 
 interface RunPayload {
@@ -65,6 +76,7 @@ let subscribed = false
 export const useCommandStore = defineStore('command', {
   state: () => ({
     items: [] as CommandRow[],
+    envProfiles: [] as EnvProfile[],
     runs: [] as RunRow[],
     /** runId → 输出行（事件流累积，PTY 行已清洗 ANSI） */
     outputs: {} as Record<number, string[]>,
@@ -118,6 +130,7 @@ export const useCommandStore = defineStore('command', {
       this.loading = true
       try {
         const data = await ipc<ListPayload>('command', 'list')
+      this.envProfiles = data.envProfiles ?? []
         this.items = data.items
         this.runs = data.runs
       } catch {
@@ -134,6 +147,8 @@ export const useCommandStore = defineStore('command', {
       category?: string
       workdir?: string
       dependsOn?: number
+      shell?: string
+      envProfileId?: number
     }) {
       await ipc('command', 'upsert', payload as unknown as Record<string, unknown>)
       await this.load()
@@ -145,6 +160,23 @@ export const useCommandStore = defineStore('command', {
     },
 
     /** 无参数命令由列表行直接跑（brief C-01）；pty=true 开伪终端会话（R-02） */
+    /** 环境配置保存（id 有则更新），vars 传对象 */
+    async envSave(payload: { id?: number; name: string; vars: Record<string, string> }) {
+      await ipc('command', 'env_save', payload as unknown as Record<string, unknown>)
+      await this.load()
+    },
+
+    async envDelete(id: number) {
+      await ipc('command', 'env_delete', { id })
+      await this.load()
+    },
+
+    /** 分类改名（to 为空 = 清空分类） */
+    async categoryRename(from: string, to: string | null) {
+      await ipc('command', 'category_rename', { from, to })
+      await this.load()
+    },
+
     async run(item: CommandRow, params?: Record<string, string>, pty = false) {
       const r = await ipc<{ runId: number }>('command', 'run', {
         id: item.id,

@@ -30,7 +30,81 @@ const form = ref({
   category: '',
   workdir: '',
   dependsOn: undefined as number | undefined,
+  shell: '',
+  envProfileId: undefined as number | undefined,
 })
+
+/** C1 环境管理弹窗 */
+const envOpen = ref(false)
+const envEdit = ref<{ id?: number; name: string; text: string } | null>(null)
+
+function openEnvNew() {
+  envEdit.value = { name: '', text: '' }
+}
+
+function openEnvEdit(p: { id: number; name: string; vars: string }) {
+  let text = ''
+  try {
+    const obj = JSON.parse(p.vars) as Record<string, string>
+    text = Object.entries(obj)
+      .map(([k, v]) => `${k}=${v}`)
+      .join('\n')
+  } catch {
+    text = ''
+  }
+  envEdit.value = { id: p.id, name: p.name, text }
+}
+
+/** KEY=VALUE 多行文本 → 对象 */
+function parseEnvText(text: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const line of text.split('\n')) {
+    const t = line.trim()
+    if (!t || t.startsWith('#')) continue
+    const i = t.indexOf('=')
+    if (i <= 0) continue
+    out[t.slice(0, i).trim()] = t.slice(i + 1).trim()
+  }
+  return out
+}
+
+async function saveEnv() {
+  const e = envEdit.value
+  if (!e || !e.name.trim()) return
+  await store.envSave({ id: e.id, name: e.name.trim(), vars: parseEnvText(e.text) })
+  envEdit.value = null
+}
+
+async function deleteEnv(id: number) {
+  await store.envDelete(id)
+}
+
+/** C3 分类管理弹窗 */
+const catOpen = ref(false)
+const catRename = ref<{ from: string; to: string } | null>(null)
+
+/** 分类管理列表（distinct 分类 + 条数） */
+const catManageList = computed(() => {
+  const map = new Map<string, number>()
+  for (const it of store.items) {
+    const c = it.category ?? ''
+    map.set(c, (map.get(c) ?? 0) + 1)
+  }
+  return [...map.entries()]
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count)
+})
+
+async function doCatRename() {
+  if (!catRename.value) return
+  const to = catRename.value.to.trim()
+  if (to === catRename.value.from) {
+    catRename.value = null
+    return
+  }
+  await store.categoryRename(catRename.value.from, to || null)
+  catRename.value = null
+}
 const paramValues = ref<Record<string, string>>({})
 
 onMounted(async () => {
@@ -111,6 +185,8 @@ function openEditor(item: CommandRow) {
     category: item.category ?? '',
     workdir: item.workdir ?? '',
     dependsOn: item.dependsOn ?? undefined,
+    shell: item.shell ?? '',
+    envProfileId: item.envProfileId ?? undefined,
   }
   paramValues.value = Object.fromEntries(store.paramsOf(item).map((k) => [k, '']))
 }
@@ -118,7 +194,7 @@ function openEditor(item: CommandRow) {
 function newCommand() {
   editing.value = true
   selectedId.value = null
-  form.value = { id: undefined, name: '', body: '', category: '', workdir: '', dependsOn: undefined }
+  form.value = { id: undefined, name: '', body: '', category: '', workdir: '', dependsOn: undefined, shell: '', envProfileId: undefined }
   paramValues.value = {}
 }
 
@@ -130,6 +206,8 @@ async function saveForm() {
     category: form.value.category || undefined,
     workdir: form.value.workdir || undefined,
     dependsOn: form.value.dependsOn,
+    shell: form.value.shell || undefined,
+    envProfileId: form.value.envProfileId,
   })
   editing.value = false
 }
@@ -168,6 +246,8 @@ function fmtTime(ms: number | null): string {
       <template #actions>
         <button class="btn ghost" type="button" @click="selecting = !selecting; exitSelecting()" v-if="!selecting">多选</button>
         <button class="btn ghost" type="button" @click="exitSelecting" v-else>退出多选</button>
+        <button class="btn ghost" type="button" @click="envOpen = true">环境管理</button>
+        <button class="btn ghost" type="button" @click="catOpen = true">分类管理</button>
         <button class="btn ghost" type="button" @click="newCommand">新建命令</button>
       </template>
     </PageHeader>
@@ -278,6 +358,23 @@ function fmtTime(ms: number | null): string {
               </select>
             </label>
             <label class="field">
+              <span>运行 Shell</span>
+              <select v-model="form.shell">
+                <option value="">默认（Windows → PowerShell / macOS → zsh）</option>
+                <option value="powershell">PowerShell</option>
+                <option value="cmd">cmd</option>
+                <option value="zsh">zsh</option>
+                <option value="sh">sh</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>环境配置（注入子进程，不改系统环境）</span>
+              <select v-model="form.envProfileId">
+                <option :value="undefined">不使用</option>
+                <option v-for="p in store.envProfiles" :key="p.id" :value="p.id">{{ p.name }}</option>
+              </select>
+            </label>
+            <label class="field">
               <span>工作目录</span>
               <input v-model="form.workdir" type="text" class="mono" placeholder="~/Projects/demo" />
             </label>
@@ -347,6 +444,72 @@ function fmtTime(ms: number | null): string {
         <div v-else class="empty">选中左侧一条命令查看详情</div>
       </div>
     </div>
+
+    <!-- C1 环境管理弹窗 -->
+    <Teleport to="body">
+      <div v-if="envOpen" class="scrim" @click.self="envOpen = false; envEdit = null">
+        <div class="mgr-dialog">
+          <div class="insp-head">
+            <h2>环境管理</h2>
+            <span class="spacer" />
+            <button class="mini" type="button" @click="envOpen = false; envEdit = null">关闭</button>
+          </div>
+
+          <template v-if="!envEdit">
+            <div v-for="p in store.envProfiles" :key="p.id" class="mgr-row">
+              <span class="mgr-name">{{ p.name }}</span>
+              <span class="mgr-count mono">{{ p.vars }}</span>
+              <button class="mini" type="button" @click="openEnvEdit(p as unknown as { id: number; name: string; vars: string })">编辑</button>
+              <button class="mini danger" type="button" @click="deleteEnv(p.id)">删除</button>
+            </div>
+            <div v-if="store.envProfiles.length === 0" class="hint">还没有环境配置。</div>
+            <button class="btn ghost" type="button" @click="openEnvNew">＋ 新建环境配置</button>
+            <div class="hint">每行一个 KEY=VALUE。运行命令时注入子进程，与系统环境变量隔离。</div>
+          </template>
+
+          <template v-else>
+            <label class="field">
+              <span>名称</span>
+              <input v-model="envEdit.name" type="text" placeholder="Node 20 开发环境" />
+            </label>
+            <label class="field">
+              <span>变量（KEY=VALUE，每行一个）</span>
+              <textarea v-model="envEdit.text" class="env-text mono" placeholder="NODE_ENV=development&#10;API_BASE=http://localhost:3000" />
+            </label>
+            <div class="dialog-actions">
+              <button class="mini" type="button" @click="envEdit = null">取消</button>
+              <button class="btn primary" type="button" @click="saveEnv">保存</button>
+            </div>
+          </template>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- C3 分类管理弹窗 -->
+    <Teleport to="body">
+      <div v-if="catOpen" class="scrim" @click.self="catOpen = false; catRename = null">
+        <div class="mgr-dialog">
+          <div class="insp-head">
+            <h2>分类管理</h2>
+            <span class="spacer" />
+            <button class="mini" type="button" @click="catOpen = false; catRename = null">关闭</button>
+          </div>
+          <div v-for="c in catManageList" :key="c.name" class="mgr-row">
+            <template v-if="catRename && catRename.from === c.name">
+              <input v-model="catRename.to" class="mgr-input" placeholder="留空 = 清空分类" @keydown.enter="doCatRename" />
+              <button class="mini" type="button" @click="doCatRename">保存</button>
+              <button class="mini" type="button" @click="catRename = null">取消</button>
+            </template>
+            <template v-else>
+              <span class="mgr-name">{{ c.name || '（未分类）' }}</span>
+              <span class="mgr-count">{{ c.count }} 条</span>
+              <button class="mini" type="button" @click="catRename = { from: c.name, to: c.name }">重命名</button>
+            </template>
+          </div>
+          <div class="hint">分类写在各命令上，重命名会批量改写；留空保存 = 清空该分类。</div>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -715,5 +878,98 @@ function fmtTime(ms: number | null): string {
 .btn:disabled {
   opacity: 0.5;
   cursor: default;
+}
+/* 管理弹窗 */
+.scrim {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.24);
+  z-index: 120;
+  display: grid;
+  place-items: center;
+}
+.mgr-dialog {
+  width: 560px;
+  max-height: 520px;
+  overflow: auto;
+  border-radius: var(--ck-radius-xl);
+  background: var(--ck-panel);
+  border: 1px solid var(--ck-line-strong);
+  box-shadow: var(--ck-shadow-e3);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.insp-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.insp-head h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 500;
+}
+.mgr-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--ck-line);
+  border-radius: var(--ck-radius-m);
+}
+.mgr-name {
+  flex: none;
+  max-width: 160px;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mgr-count {
+  flex: 1;
+  min-width: 0;
+  font-size: 10px;
+  color: var(--ck-on-surface-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mgr-input {
+  flex: 1;
+  height: 26px;
+  border: 1px solid var(--ck-line);
+  border-radius: var(--ck-radius-s);
+  background: var(--ck-panel-sunken);
+  color: var(--ck-on-surface);
+  padding: 0 8px;
+  font-size: 12px;
+  outline: none;
+}
+.env-text {
+  width: 100%;
+  height: 120px;
+  resize: vertical;
+  border: 1px solid var(--ck-line);
+  border-radius: var(--ck-radius-m);
+  background: var(--ck-panel-sunken);
+  color: var(--ck-on-surface);
+  padding: 8px 10px;
+  font-size: 12px;
+  outline: none;
+}
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.hint {
+  font-size: 11px;
+  line-height: 18px;
+  color: var(--ck-on-surface-3);
+}
+.spacer {
+  flex: 1;
 }
 </style>

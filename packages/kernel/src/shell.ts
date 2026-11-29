@@ -39,3 +39,8 @@ export function revealPath(path: string): Promise<void> {
 export function shellPickFile(title: string, ext: string): Promise<string | null> {
   return shellCall<string | null>('shell_pick_file', { title, ext })
 }
+
+/** 目录选择器（技能来源管理 / 命令工作目录） */
+export function shellPickDir(title: string): Promise<string | null> {
+  return shellCall<string | null>('shell_pick_dir', { title })
+}

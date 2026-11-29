@@ -7,7 +7,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { PageHeader, FilterBar, ConfirmDialog, ToastStack, Skeleton } from '@ck/ui'
-import { escStack, onDragDrop } from '@ck/kernel'
+import { escStack, onDragDrop, shellPickFile } from '@ck/kernel'
 import { useAppStore } from '../store'
 import type { AppRow } from '../store'
 
@@ -16,12 +16,6 @@ const route = useRoute()
 const store = useAppStore()
 
 // ---------------- 视图状态 ----------------
-type ViewMode = 'icon' | 'list'
-const views: Array<{ id: ViewMode; label: string }> = [
-  { id: 'icon', label: '图标' },
-  { id: 'list', label: '列表' },
-]
-const viewMode = ref<ViewMode>('icon')
 const activeCategory = ref<string>('全部')
 const query = ref('')
 
@@ -212,11 +206,21 @@ async function saveDrawer() {
     path: form.value.path,
     args: form.value.args || undefined,
     workdir: form.value.workdir || undefined,
-    category: form.value.category || undefined,
     favorite: form.value.favorite,
     groupId: form.value.groupId,
   })
   drawerOpen.value = false
+}
+
+/** A5：系统选文件（.exe/.lnk/.app），选中后自动补名称 */
+async function pickAppPath() {
+  const picked = await shellPickFile('程序', 'exe,lnk,app,desktop')
+  if (!picked) return
+  form.value.path = picked
+  if (!form.value.name.trim()) {
+    const base = picked.replace(/\\/g, '/').split('/').pop() ?? ''
+    form.value.name = base.replace(/\.(exe|lnk|app|desktop)$/i, '')
+  }
 }
 
 function onBack() {
@@ -236,20 +240,7 @@ function letterColor(name: string): string {
   return palette[h % palette.length]
 }
 
-function fmtTime(ms: number | null): string {
-  if (!ms) return '未使用'
-  const d = new Date(ms * 1000)
-  const today = new Date().setHours(0, 0, 0, 0)
-  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-  return d.getTime() >= today ? hm : `${d.getMonth() + 1}/${d.getDate()}`
-}
-
 /** 列表视图状态点：24h 内用过 = 绿，否则灰 */
-function dotClass(ms: number | null): string {
-  if (ms && Date.now() - ms * 1000 < 24 * 3600 * 1000) return 'ok'
-  return 'idle'
-}
-
 // ---------------- 拖拽（M2 迭代二） ----------------
 const dragId = ref<number | null>(null)
 const dropPill = ref<string | null>(null)
@@ -478,19 +469,6 @@ function onAssignChange() {
       @search="(v: string) => (query = v)"
     >
       <template #left>
-        <!-- 视图切换：筛选条最左（brief A-01） -->
-        <div class="seg">
-          <button
-            v-for="v in views"
-            :key="v.id"
-            class="seg-item"
-            :class="{ active: viewMode === v.id }"
-            type="button"
-            @click="viewMode = v.id"
-          >
-            {{ v.label }}
-          </button>
-        </div>
 
         <button
             v-for="c in categoryPills"
@@ -510,7 +488,6 @@ function onAssignChange() {
 
     <!-- ===================== 图标视图 ===================== -->
     <div
-      v-if="viewMode === 'icon'"
       class="grid"
       @click.self="store.selecting && store.exitSelecting()"
     >
@@ -615,33 +592,6 @@ function onAssignChange() {
       <button class="mini" type="button" @click="store.exitSelecting()">退出多选</button>
     </div>
 
-    <!-- ===================== 列表视图 ===================== -->
-    <div v-else-if="viewMode === 'list'" class="listview">
-      <div class="list-head">
-        <span class="col-name">名称</span>
-        <span class="col-path">路径</span>
-        <span class="col-time">最近使用</span>
-        <span class="col-dot">状态</span>
-      </div>
-      <div
-        v-for="it in filtered"
-        :key="it.id"
-        class="lrow"
-        @dblclick="store.launch(it.id)"
-      >
-        <span class="col-name">{{ it.name }}</span>
-        <span class="col-path mono">{{ it.path }}</span>
-        <span class="col-time">{{ fmtTime(it.lastUsedAt) }}</span>
-        <span class="col-dot"><span class="dot" :class="dotClass(it.lastUsedAt)" /></span>
-        <div class="lrow-actions" @click.stop>
-          <button class="mini" type="button" @click="store.launch(it.id)">启动</button>
-          <button class="mini" type="button" @click="openEditor(it)">编辑</button>
-          <button class="mini danger" type="button" @click="confirmDelete = it">删除</button>
-        </div>
-      </div>
-      <div v-if="filtered.length === 0 && !store.loading" class="empty">没有匹配的应用。</div>
-    </div>
-
     <!-- A-02 编辑抽屉 -->
     <Teleport to="body">
       <div v-if="drawerOpen" class="scrim" @click.self="drawerOpen = false">
@@ -656,7 +606,10 @@ function onAssignChange() {
           </label>
           <label class="field">
             <span>路径</span>
-            <input v-model="form.path" type="text" class="mono" placeholder="~/Applications/Code.app" />
+            <div class="path-row">
+              <input v-model="form.path" type="text" class="mono" placeholder="选择或填写程序路径（.exe / .lnk / .app）" />
+              <button class="mini" type="button" @click="pickAppPath">选择…</button>
+            </div>
           </label>
           <label class="field">
             <span>启动参数</span>
@@ -849,31 +802,6 @@ function onAssignChange() {
 }
 
 /* 视图切换（分段控件：白色胶囊抬升表单语义，brief G-01 规则） */
-.seg {
-  display: flex;
-  gap: 2px;
-  height: 26px;
-  padding: 2px;
-  border-radius: var(--ck-radius-m);
-  background: var(--ck-panel-sunken);
-  border: 1px solid var(--ck-line);
-}
-.seg-item {
-  height: 22px;
-  padding: 0 10px;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--ck-on-surface-2);
-  font-size: 12px;
-  cursor: pointer;
-}
-.seg-item.active {
-  background: var(--ck-panel);
-  color: var(--ck-on-surface);
-  font-weight: 500;
-  box-shadow: var(--ck-shadow-e1);
-}
 .sort {
   height: 26px;
   border: 1px solid var(--ck-line);
@@ -1153,6 +1081,14 @@ function onAssignChange() {
 .ctx-item.muted {
   color: var(--ck-on-surface-3);
 }
+.path-row {
+  display: flex;
+  gap: 8px;
+}
+.path-row input {
+  flex: 1;
+  min-width: 0;
+}
 .cat-dialog {
   width: 360px;
   border-radius: var(--ck-radius-xl);
@@ -1297,84 +1233,6 @@ function onAssignChange() {
 .plus {
   font-size: 24px;
   color: var(--ck-on-surface-3);
-}
-
-/* 列表视图（brief：行高 48，名称 / 路径 / 最近使用 / 状态点） */
-.listview {
-  flex: 1;
-  overflow: auto;
-  border-radius: var(--ck-radius-l);
-  background: var(--ck-panel);
-  border: 1px solid var(--ck-line);
-  align-self: stretch;
-}
-.list-head,
-.lrow {
-  display: grid;
-  grid-template-columns: 200px 1fr 90px 48px;
-  gap: 12px;
-  align-items: center;
-  height: 48px;
-  padding: 0 16px;
-}
-.list-head {
-  border-bottom: 1px solid var(--ck-line);
-  font-size: 11px;
-  color: var(--ck-on-surface-3);
-}
-.lrow {
-  border-bottom: 1px solid var(--ck-line);
-  position: relative;
-}
-.lrow:last-child {
-  border-bottom: none;
-}
-.lrow {
-  min-width: 0;
-}
-.lrow:hover {
-  background: var(--ck-panel-sunken);
-}
-.col-name {
-  font-size: 13px;
-  color: var(--ck-on-surface);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.col-path {
-  font-size: 11px;
-  color: var(--ck-on-surface-3);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.col-time {
-  font-size: 11px;
-  color: var(--ck-on-surface-3);
-}
-.dot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: 3px;
-  background: var(--ck-on-surface-3);
-}
-.dot.ok {
-  background: var(--ck-success);
-}
-.lrow-actions {
-  position: absolute;
-  right: 12px;
-  display: flex;
-  gap: 4px;
-  opacity: 0;
-}
-.lrow:hover .lrow-actions {
-  opacity: 1;
-}
-.mono {
-  font-family: var(--ck-mono);
 }
 
 /* 分组视图样式已随分组功能移除 */

@@ -275,17 +275,15 @@ fn default_roots() -> Vec<PathBuf> {
 /// 直接取段名会让所有来源同名——按路径特征映射回 Agent 名（SkillHub AGENT_PATHS 回归）。
 fn agent_name_for(root: &str) -> Option<&'static str> {
     let p = root.replace('\\', "/").to_lowercase();
+    // 关键词匹配（不要求目录名精确：Trae 有 .trae / Trae / trae-cn 等多种形态）
     const TABLE: [(&str, &str); 5] = [
-        ("/.claude/", "Claude"),
-        ("/.codex/", "Codex"),
-        ("/.workbuddy/", "WorkBuddy"),
-        ("/.trae/", "Trae"),
-        ("/doubao/", "豆包"),
+        ("claude", "Claude"),
+        ("codex", "Codex"),
+        ("workbuddy", "WorkBuddy"),
+        ("trae", "Trae"),
+        ("doubao", "豆包"),
     ];
-    TABLE
-        .iter()
-        .find(|(m, _)| p.contains(m))
-        .map(|(_, n)| *n)
+    TABLE.iter().find(|(k, _)| p.contains(k)).map(|(_, n)| *n)
 }
 
 fn base_name_of(path: &str) -> String {
@@ -1097,6 +1095,34 @@ impl SkillHandle {
         Ok(serde_json::json!({ "ok": true }))
     }
 
+    /// 批量设置分类（S-07 右键归类 / S-03 分类管理重命名）
+    fn set_category(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let category = str_arg(args, "category")?;
+        let ids: Vec<String> = args
+            .get("ids")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str()).map(|s| s.to_string()).collect())
+            .unwrap_or_default();
+        let (sql, params): (&str, Vec<String>) = if ids.is_empty() {
+            // 无 ids = 整个分类重命名（oldCategory → category）
+            let from = str_arg(args, "from")?;
+            (
+                "UPDATE skill_index SET category=?1 WHERE COALESCE(category,'未分类')=?2",
+                vec![category, from],
+            )
+        } else {
+            (
+                "UPDATE skill_index SET category=?1 WHERE id IN (SELECT value FROM json_each(?2))",
+                vec![category, serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into())],
+            )
+        };
+        self.db.with_conn(|conn| {
+            conn.execute(sql, rusqlite::params![params[0], params[1]])
+                .map_err(|e| KernelError::Db(e.to_string()))
+        })?;
+        Ok(serde_json::json!({ "ok": true }))
+    }
+
     /// 编辑器保存：写盘前自动整目录备份（brief S-02/S-03）
     fn save_file(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
         let dir = str_arg(args, "dir")?;
@@ -1314,6 +1340,10 @@ impl DomainModule for SkillModule {
             wrap("trash_purge", {
                 let m = self.handle.clone();
                 move |args| m.trash_purge(&args)
+            }),
+            wrap("set_category", {
+                let m = self.handle.clone();
+                move |args| m.set_category(&args)
             }),
             wrap("set_favorite", {
                 let m = self.handle.clone();

@@ -64,6 +64,9 @@ struct CommandRow {
     category: Option<String>,
     workdir: Option<String>,
     depends_on: Option<i64>,
+    /// 运行用的 shell：'' 默认（win→powershell / unix→zsh）、cmd、powershell、zsh
+    shell: Option<String>,
+    env_profile_id: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -118,11 +121,47 @@ fn opt_i64(args: &serde_json::Value, key: &str) -> Option<i64> {
     args.get(key).and_then(|v| v.as_i64())
 }
 
-fn shell_parts(body: &str) -> (String, Vec<String>) {
-    if cfg!(windows) {
-        ("cmd".into(), vec!["/C".into(), body.to_string()])
+/// 按命令配置的 shell 包装 body。
+/// 空 = 平台默认：Windows → PowerShell（-NoProfile 保证启动快且不加载用户配置），unix → zsh
+fn shell_parts_for(body: &str, shell: &str) -> (String, Vec<String>) {
+    let s = shell.trim().to_lowercase();
+    let pick = if s.is_empty() {
+        if cfg!(windows) {
+            "powershell"
+        } else {
+            "zsh"
+        }
     } else {
-        ("sh".into(), vec!["-c".into(), body.to_string()])
+        s.as_str()
+    };
+    match pick {
+        "cmd" => ("cmd".into(), vec!["/C".into(), body.to_string()]),
+        "powershell" | "pwsh" => (
+            "powershell".into(),
+            vec![
+                "-NoProfile".into(),
+                "-NonInteractive".into(),
+                "-Command".into(),
+                body.to_string(),
+            ],
+        ),
+        "zsh" => ("zsh".into(), vec!["-c".into(), body.to_string()]),
+        "sh" | "bash" => ("sh".into(), vec!["-c".into(), body.to_string()]),
+        _ => {
+            if cfg!(windows) {
+                (
+                    "powershell".into(),
+                    vec![
+                        "-NoProfile".into(),
+                        "-NonInteractive".into(),
+                        "-Command".into(),
+                        body.to_string(),
+                    ],
+                )
+            } else {
+                ("zsh".into(), vec!["-c".into(), body.to_string()])
+            }
+        }
     }
 }
 
@@ -139,7 +178,10 @@ impl CommandHandle {
     fn list(&self) -> Result<serde_json::Value, KernelError> {
         let items: Vec<CommandRow> = self.db.with_conn(|conn| {
             let mut stmt = conn
-                .prepare("SELECT id, name, body, category, workdir, depends_on FROM cmd_items ORDER BY name")
+                .prepare(
+                    "SELECT id, name, body, category, workdir, depends_on, shell, env_profile_id
+                     FROM cmd_items ORDER BY name",
+                )
                 .map_err(|e| KernelError::Db(e.to_string()))?;
             let rows = stmt
                 .query_map([], |row| {
@@ -150,14 +192,17 @@ impl CommandHandle {
                         category: row.get(3)?,
                         workdir: row.get(4)?,
                         depends_on: row.get(5)?,
+                        shell: row.get(6)?,
+                        env_profile_id: row.get(7)?,
                     })
                 })
                 .map_err(|e| KernelError::Db(e.to_string()))?;
             rows.collect::<Result<Vec<_>, _>>()
                 .map_err(|e| KernelError::Db(e.to_string()))
         })?;
+        let env_profiles = self.env_profiles()?;
         let runs = self.recent_runs(100)?;
-        Ok(serde_json::json!({ "items": items, "runs": runs }))
+        Ok(serde_json::json!({ "items": items, "runs": runs, "envProfiles": env_profiles }))
     }
 
     fn recent_runs(&self, limit: i64) -> Result<Vec<RunRow>, KernelError> {
@@ -186,26 +231,130 @@ impl CommandHandle {
         })
     }
 
-    fn upsert(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+    /// 环境配置列表（id/name/vars 展开成 [{key,value}]，供前端编辑）
+    fn env_profiles(&self) -> Result<Vec<serde_json::Value>, KernelError> {
+        self.db.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT id, name, vars FROM cmd_env_profiles ORDER BY name")
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            let rows = stmt
+                .query_map([], |row| {
+                    let id: i64 = row.get(0)?;
+                    let name: String = row.get(1)?;
+                    let vars: String = row.get(2)?;
+                    Ok((id, name, vars))
+                })
+                .map_err(|e| KernelError::Db(e.to_string()))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            Ok(rows
+                .into_iter()
+                .map(|(id, name, vars)| {
+                    serde_json::json!({ "id": id, "name": name, "vars": vars })
+                })
+                .collect())
+        })
+    }
+
+    /// 某环境配置的键值对（运行注入用；解析失败返回空）
+    fn env_pairs(&self, id: Option<i64>) -> Vec<(String, String)> {
+        let Some(id) = id else { return Vec::new() };
+        let raw: Option<String> = self
+            .db
+            .with_conn(|conn| {
+                conn.query_row("SELECT vars FROM cmd_env_profiles WHERE id=?1", [id], |r| r.get(0))
+                    .map_err(|e| KernelError::Db(e.to_string()))
+            })
+            .ok();
+        let Some(raw) = raw else { return Vec::new() };
+        let Ok(map) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&raw) else {
+            return Vec::new();
+        };
+        map.into_iter()
+            .filter_map(|(k, v)| v.as_str().map(|sv| (k, sv.to_string())))
+            .collect()
+    }
+
+    /// 环境配置保存（id 有则更新）
+    fn env_save(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
         let name = str_arg(args, "name")?;
-        let body = str_arg(args, "body")?;
-        let category = opt_str(args, "category");
-        let workdir = opt_str(args, "workdir");
-        let depends_on = opt_i64(args, "dependsOn");
+        let vars = args
+            .get("vars")
+            .and_then(|v| v.as_object())
+            .map(|o| serde_json::Value::Object(o.clone()))
+            .unwrap_or_else(|| serde_json::json!({}));
+        let vars_str = vars.to_string();
         let id = opt_i64(args, "id");
         self.db.with_conn(|conn| match id {
             Some(id) => {
                 conn.execute(
-                    "UPDATE cmd_items SET name=?1, body=?2, category=?3, workdir=?4, depends_on=?5 WHERE id=?6",
-                    rusqlite::params![name, body, category, workdir, depends_on, id],
+                    "UPDATE cmd_env_profiles SET name=?1, vars=?2 WHERE id=?3",
+                    rusqlite::params![name, vars_str, id],
                 )
                 .map_err(|e| KernelError::Db(e.to_string()))?;
                 Ok(serde_json::json!({ "id": id }))
             }
             None => {
                 conn.execute(
-                    "INSERT INTO cmd_items (name, body, category, workdir, depends_on) VALUES (?1, ?2, ?3, ?4, ?5)",
-                    rusqlite::params![name, body, category, workdir, depends_on],
+                    "INSERT INTO cmd_env_profiles (name, vars) VALUES (?1, ?2)",
+                    rusqlite::params![name, vars_str],
+                )
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+                Ok(serde_json::json!({ "id": conn.last_insert_rowid() }))
+            }
+        })
+    }
+
+    fn env_delete(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let id = opt_i64(args, "id")
+            .ok_or_else(|| KernelError::Module("env_delete: missing id".into()))?;
+        self.db.with_conn(|conn| {
+            conn.execute("UPDATE cmd_items SET env_profile_id=NULL WHERE env_profile_id=?1", [id])
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            conn.execute("DELETE FROM cmd_env_profiles WHERE id=?1", [id])
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            Ok(serde_json::json!({ "deleted": id }))
+        })
+    }
+
+    /// 分类改名 / 清空（命令域分类管理）
+    fn category_rename(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let from = str_arg(args, "from")?;
+        let to = args.get("to").and_then(|v| v.as_str()).map(|s| s.to_string());
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE cmd_items SET category=?1 WHERE COALESCE(category,'')=?2",
+                rusqlite::params![to, from],
+            )
+            .map_err(|e| KernelError::Db(e.to_string()))
+        })?;
+        Ok(serde_json::json!({ "ok": true }))
+    }
+
+    fn upsert(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let name = str_arg(args, "name")?;
+        let body = str_arg(args, "body")?;
+        let category = opt_str(args, "category");
+        let workdir = opt_str(args, "workdir");
+        let depends_on = opt_i64(args, "dependsOn");
+        let shell = opt_str(args, "shell");
+        let env_profile_id = opt_i64(args, "envProfileId");
+        let id = opt_i64(args, "id");
+        self.db.with_conn(|conn| match id {
+            Some(id) => {
+                conn.execute(
+                    "UPDATE cmd_items SET name=?1, body=?2, category=?3, workdir=?4, depends_on=?5,
+                        shell=?6, env_profile_id=?7 WHERE id=?8",
+                    rusqlite::params![name, body, category, workdir, depends_on, shell, env_profile_id, id],
+                )
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+                Ok(serde_json::json!({ "id": id }))
+            }
+            None => {
+                conn.execute(
+                    "INSERT INTO cmd_items (name, body, category, workdir, depends_on, shell, env_profile_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    rusqlite::params![name, body, category, workdir, depends_on, shell, env_profile_id],
                 )
                 .map_err(|e| KernelError::Db(e.to_string()))?;
                 Ok(serde_json::json!({ "id": conn.last_insert_rowid() }))
@@ -230,16 +379,19 @@ impl CommandHandle {
         })
     }
 
-    fn fetch_item(&self, id: i64) -> Result<(String, String, String), KernelError> {
+    fn fetch_item(&self, id: i64) -> Result<(String, String, String, String, Option<i64>), KernelError> {
         self.db.with_conn(|conn| {
             conn.query_row(
-                "SELECT name, body, COALESCE(workdir, '') FROM cmd_items WHERE id=?1",
+                "SELECT name, body, COALESCE(workdir, ''), COALESCE(shell, ''), env_profile_id
+                 FROM cmd_items WHERE id=?1",
                 [id],
                 |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
                         row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, Option<i64>>(4)?,
                     ))
                 },
             )
@@ -267,9 +419,12 @@ impl CommandHandle {
         params: &serde_json::Value,
         pty: bool,
     ) -> Result<Option<i64>, KernelError> {
-        let (name, body, workdir) = self.fetch_item(item_id)?;
+        let (name, body, workdir, shell, env_profile_id) = self.fetch_item(item_id)?;
         let body = substitute(&body, params);
-        let (prog, prog_args) = shell_parts(&body);
+        // C2：按命令配置的 shell 包装；空 = 平台默认（win→powershell / unix→zsh）
+        let (prog, prog_args) = shell_parts_for(&body, &shell);
+        // C1：注入环境配置（只进子进程，与系统环境隔离）
+        let env_pairs = self.env_pairs(env_profile_id);
 
         if pty {
             let pty_system = native_pty_system();
@@ -282,6 +437,9 @@ impl CommandHandle {
                 cmd.cwd(&workdir);
             }
             for (k, v) in std::env::vars() {
+                cmd.env(k, v);
+            }
+            for (k, v) in &env_pairs {
                 cmd.env(k, v);
             }
             let mut child = pair
@@ -352,6 +510,9 @@ impl CommandHandle {
                 .args(&prog_args)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
+            for (k, v) in &env_pairs {
+                command.env(k, v);
+            }
             if !workdir.is_empty() {
                 command.current_dir(&workdir);
             }
@@ -496,7 +657,7 @@ impl CommandHandle {
             let total = order2.len();
             let mut aborted = false;
             for (idx, &id) in order2.iter().enumerate() {
-                let name = handle.fetch_item(id).map(|(n, _, _)| n).unwrap_or_default();
+                let name = handle.fetch_item(id).map(|(n, _, _, _, _)| n).unwrap_or_default();
                 bus2.publish(
                     "command.chain.progress",
                     &serde_json::json!({
@@ -599,6 +760,12 @@ const MIGRATIONS: &[(i64, &str)] = &[
     ),
     // v2（M1.5）：依赖列——批量执行拓扑排序的依据
     (2, "ALTER TABLE cmd_items ADD COLUMN depends_on INTEGER;"),
+    // v3（M5+）：运行 shell 选择 + 环境配置关联
+    (
+        3,
+        "ALTER TABLE cmd_items ADD COLUMN shell TEXT;
+         ALTER TABLE cmd_items ADD COLUMN env_profile_id INTEGER;",
+    ),
 ];
 
 impl DomainModule for CommandModule {
@@ -632,6 +799,19 @@ impl DomainModule for CommandModule {
                 let m = self.handle.clone();
                 move |_| m.list()
             }),
+            wrap("env_save", {
+                let m = self.handle.clone();
+                move |args| m.env_save(&args)
+            }),
+            wrap("env_delete", {
+                let m = self.handle.clone();
+                move |args| m.env_delete(&args)
+            }),
+            wrap("category_rename", {
+                let m = self.handle.clone();
+                move |args| m.category_rename(&args)
+            }),
+
             wrap("upsert", {
                 let m = self.handle.clone();
                 move |args| m.upsert(&args)

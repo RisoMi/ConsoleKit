@@ -244,8 +244,13 @@ impl AppHandle {
             .get("id")
             .and_then(|v| v.as_i64())
             .ok_or_else(|| KernelError::Module("reveal: missing id".into()))?;
-        let (_, path, _, _) = self.fetch(id)?;
-        let path = shellexpand_home(&path);
+        let row = self.fetch(id)?;
+        let path = shellexpand_home(&row.1);
+        // 图标/目标语义：快捷方式定位到它指向的真实位置（用户期望"图标在哪就打开哪"）
+        let path = self
+            .resolve_icon_source(&path)
+            .map(|t| t.to_string_lossy().to_string())
+            .unwrap_or(path);
         if cfg!(target_os = "macos") {
             Command::new("open").arg("-R").arg(&path).spawn().ok();
         } else if cfg!(windows) {
@@ -352,21 +357,44 @@ impl AppHandle {
         let bus = self.bus.clone();
         let task_id = tc.spawn("app", "扫描本机应用", 1, move |_ctx| {
             let dirs: Vec<PathBuf> = custom.unwrap_or_else(default_scan_dirs);
-            let mut candidates: Vec<(String, String)> = Vec::new();
-            for d in dirs {
-                collect_entries(&d, 3, &mut candidates);
+
+            // 先收集全部候选（桌面优先：同一应用在桌面与开始菜单都有时保留桌面那份）
+            let mut raw: Vec<(String, String)> = Vec::new();
+            for d in &dirs {
+                collect_entries(d, 3, &mut raw);
             }
-            candidates.sort();
-            candidates.dedup();
+
+            // 解析真实目标 + 过滤卸载器/setup/坏快捷方式 + 按目标去重
+            let mut seen_targets: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let mut candidates: Vec<(String, String, String)> = Vec::new();
+            for (name, path) in raw.into_iter() {
+                if is_uninstaller_entry(&name, &path) {
+                    continue;
+                }
+                let target = handle
+                    .resolve_icon_source(&path)
+                    .map(|t| t.to_string_lossy().to_string())
+                    .unwrap_or_else(|| path.clone());
+                // 坏快捷方式：目标不存在（.lnk 解析失败也归此类，保留 lnk 自身以便用户可见）
+                let exists = std::path::Path::new(&target).exists();
+                if !exists && path.to_lowercase().ends_with(".lnk") {
+                    continue;
+                }
+                let key = target.to_lowercase();
+                if !seen_targets.insert(key) {
+                    continue;
+                }
+                candidates.push((name, path, target));
+            }
 
             let total = candidates.len() as u64;
             let mut added = 0u64;
             let mut skipped = 0u64;
-            for (i, (name, path)) in candidates.iter().enumerate() {
+            for (i, (name, path, target)) in candidates.iter().enumerate() {
                 let dup = handle.db.with_conn(|conn| {
                     conn.query_row(
-                        "SELECT COUNT(*) FROM app_items WHERE path=?1",
-                        rusqlite::params![path],
+                        "SELECT COUNT(*) FROM app_items WHERE path=?1 OR target_path=?2",
+                        rusqlite::params![path, target],
                         |row| row.get::<_, i64>(0),
                     )
                     .map(|n| n > 0)
@@ -377,20 +405,28 @@ impl AppHandle {
                 } else {
                     handle.db.with_conn(|conn| {
                         conn.execute(
-                            "INSERT INTO app_items (name, path) VALUES (?1, ?2)",
-                            rusqlite::params![name, path],
+                            "INSERT INTO app_items (name, path, target_path) VALUES (?1, ?2, ?3)",
+                            rusqlite::params![name, path, target],
                         )
                         .map_err(|e| KernelError::Db(e.to_string()))?;
                         Ok(())
                     })?;
                     added += 1;
                 }
-                // 模块私有进度（真实 total）
                 bus.publish(
                     "app.scan.progress",
                     &serde_json::json!({ "done": (i + 1) as u64, "total": total, "name": name }),
                 );
             }
+            // 清理历史重复（旧版本扫描留下的同目标多条记录），保最早一条
+            let _ = handle.db.with_conn(|conn| {
+                conn.execute(
+                    "DELETE FROM app_items WHERE id NOT IN \
+                     (SELECT MIN(id) FROM app_items GROUP BY lower(COALESCE(NULLIF(target_path,''), path)))",
+                    [],
+                )
+                .map_err(|e| KernelError::Db(e.to_string()))
+            });
             Ok(serde_json::json!({ "found": total, "added": added, "skipped": skipped }))
         });
         Ok(serde_json::json!({ "taskId": task_id }))
@@ -419,6 +455,32 @@ impl AppHandle {
             }
             Some("exe") | Some("app") => Some(p),
             _ => None,
+        }
+    }
+
+    /// .lnk 未携带可用 target 时，退回快捷方式自带图标位置（常指向 imageres.dll 之类）
+    fn lnk_icon_location(&self, raw_path: &str) -> Option<PathBuf> {
+        #[cfg(windows)]
+        {
+            let p = PathBuf::from(shellexpand_home(raw_path));
+            if p.extension().and_then(|e| e.to_str())?.to_lowercase() != "lnk" {
+                return None;
+            }
+            let link = lnk::ShellLink::open(&p, lnk::encoding::UTF_16LE).ok()?;
+            // lnk 0.6 只在 StringData 里暴露 icon_location（无 getter）
+            let strings = link.string_data();
+            let loc = strings.icon_location().as_ref()?.to_string();
+            let icon_path = loc.trim_matches('"').split(',').next()?.trim().to_string();
+            if icon_path.is_empty() {
+                return None;
+            }
+            let pb = PathBuf::from(icon_path);
+            pb.exists().then_some(pb)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = raw_path;
+            None
         }
     }
 
@@ -456,6 +518,19 @@ impl AppHandle {
             )
             .map_err(|e| KernelError::Db(e.to_string()))
         })?;
+        // 优先用扫描时解析好的真实目标；老记录没有 target_path 时再现场解析
+        let target_hint: Option<String> = self
+            .db
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT target_path FROM app_items WHERE id=?1",
+                    [id],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .map_err(|e| KernelError::Db(e.to_string()))
+            })
+            .ok()
+            .flatten();
 
         // 已有缓存
         if let Some(c) = cached.filter(|c| !c.is_empty()) {
@@ -464,8 +539,12 @@ impl AppHandle {
             }
         }
 
-        // 解析 → 抽取 → 落盘 → 记账
-        let source = self.resolve_icon_source(&raw_path);
+        // 解析 → 抽取 → 落盘 → 记账（target_path 优先）
+        let source = target_hint
+            .map(PathBuf::from)
+            .filter(|p| p.exists())
+            .or_else(|| self.resolve_icon_source(&raw_path))
+            .or_else(|| self.lnk_icon_location(&raw_path));
         let saved = source.and_then(|exe| {
             if !exe.exists() {
                 return None;
@@ -573,6 +652,24 @@ fn shellexpand_home(path: &str) -> String {
 
 // ---------------- 扫描本机（O-01 首启引导 / 手动扫描） ----------------
 
+/// 卸载器 / 安装器 / 更新器判定：名称或目标文件名命中即跳过（扫描不该收这些）
+fn is_uninstaller_entry(name: &str, path: &str) -> bool {
+    let hay = format!("{} {}", name, path).to_lowercase();
+    const BAD: [&str; 10] = [
+        "uninstall",
+        "unins",
+        "卸载",
+        "remove program",
+        "setup",
+        "installer",
+        "update",
+        "updater",
+        "修复",
+        "repair",
+    ];
+    BAD.iter().any(|k| hay.contains(k))
+}
+
 /// 递归收集可执行入口（限深 3；.lnk / .desktop / .app 是各平台快捷方式形态）
 fn collect_entries(dir: &Path, depth: u32, out: &mut Vec<(String, String)>) {
     if depth == 0 {
@@ -669,6 +766,8 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (2, "ALTER TABLE app_items ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0;"),
     // v3（M2）：抽取的图标 PNG 落盘路径
     (3, "ALTER TABLE app_items ADD COLUMN icon_path TEXT;"),
+    // 快捷方式解析出的真实目标（reveal / icon 都按它走；扫描去重也按它）
+    (4, "ALTER TABLE app_items ADD COLUMN target_path TEXT;"),
 ];
 
 impl DomainModule for AppModule {

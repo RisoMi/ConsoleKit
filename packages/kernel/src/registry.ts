@@ -26,10 +26,18 @@ export class DomainRegistry {
     return [...this.modules.keys()]
   }
 
-  /** 路由装配：统一加域前缀，模块内感知不到全局 router（R4 的前端对应物） */
+  /**
+   * 路由装配：统一加域前缀，模块内感知不到全局 router（R4 的前端对应物）。
+   * ⚠ 模块路由片写的是相对 path（如 'editor' / 'terminal'），必须补 '/' 分隔，
+   * 否则拼出 /skilleditor、/commandterminal —— 与真实跳转路径不匹配，
+   * 表现为空 router-view 的**白屏**（曾实机踩坑：技能编辑器 / 终端）。
+   */
   assembleRoutes(): Array<DomainRoute & { fullPath: string }> {
     return this.all().flatMap((m) =>
-      m.routes.map((r) => ({ ...r, fullPath: `/${m.id}${r.path}` }))
+      m.routes.map((r) => {
+        const sub = r.path.replace(/^\/+/, '')
+        return { ...r, fullPath: sub ? `/${m.id}/${sub}` : `/${m.id}` }
+      })
     )
   }
 

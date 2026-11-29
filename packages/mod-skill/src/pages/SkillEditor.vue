@@ -21,6 +21,8 @@ const text = ref('')
 const savedText = ref('')
 const preview = ref(false)
 const confirmLeave = ref(false)
+/** 数据守卫：详情未就绪时不渲染主体（防白屏） */
+const ready = ref(false)
 
 const dirty = computed(() => text.value !== savedText.value)
 const isMd = computed(() => activeFile.value.toLowerCase().endsWith('.md'))
@@ -39,6 +41,7 @@ onMounted(async () => {
   const f = d.files.find((x) => x.name === activeFile.value)
   text.value = f?.content ?? d.content
   savedText.value = text.value
+  ready.value = true
   escStack.push('full-editor', () => {
     if (preview.value) {
       preview.value = false
@@ -81,7 +84,7 @@ async function leaveEditor() {
 </script>
 
 <template>
-  <div class="editor-page" tabindex="0" @keydown="onKeydown">
+  <div v-if="ready" class="editor-page" tabindex="0" @keydown="onKeydown">
     <div class="toolbar">
       <button
         class="tb-btn"
@@ -117,7 +120,12 @@ async function leaveEditor() {
       <div v-if="preview" class="preview md-preview" v-html="previewHtml" />
     </div>
 
-    <ConfirmDialog
+  </div>
+
+  <!-- 数据守卫：详情未就绪 -->
+  <div v-else class="editor-loading">正在载入技能…</div>
+
+  <ConfirmDialog
       :open="confirmLeave"
       :title="`放弃未保存的修改？`"
       :description="`${activeFile} 有未保存的修改。可以保存后再离开，或放弃修改返回技能库。`"
@@ -126,10 +134,16 @@ async function leaveEditor() {
       @confirm="leaveEditor"
       @cancel="confirmLeave = false"
     />
-  </div>
 </template>
 
 <style scoped>
+.editor-loading {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  font-size: 12px;
+  color: var(--ck-on-surface-3);
+}
 .editor-page {
   display: flex;
   flex-direction: column;

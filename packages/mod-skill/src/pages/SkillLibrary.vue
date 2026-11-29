@@ -6,7 +6,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { PageHeader, ConfirmDialog, ToastStack, Skeleton } from '@ck/ui'
-import { escStack, shellPickFile, revealPath } from '@ck/kernel'
+import { escStack, shellPickFile, shellPickDir, revealPath } from '@ck/kernel'
 import { useSkillStore, DEMO } from '../store'
 import { renderMarkdown } from '../markdown'
 import type { AggregatedSkill, IndexRow } from '../store'
@@ -94,6 +94,118 @@ onMounted(async () => {
 })
 
 // ---------- 侧栏数据 ----------
+/** S8 视图：卡片（默认）/ 列表 */
+const viewMode = ref<'card' | 'list'>('card')
+/** S9 多选 + 批量导出 */
+const selecting = ref(false)
+const checked = ref<string[]>([])
+
+/** S7 右键菜单（技能）：分类▸ / 标记 / 删除 */
+const ctxMenu = ref<{ x: number; y: number; skill: AggregatedSkill } | null>(null)
+const ctxSub = ref<'category' | null>(null)
+
+function openCtxMenu(e: MouseEvent, skill: AggregatedSkill) {
+  ctxMenu.value = {
+    x: Math.min(e.clientX, window.innerWidth - 320),
+    y: Math.min(e.clientY, window.innerHeight - 240),
+    skill,
+  }
+  ctxSub.value = null
+}
+
+function closeCtxMenu() {
+  ctxMenu.value = null
+  ctxSub.value = null
+}
+
+/** 归类到某个分类（写该技能全部安装点） */
+async function ctxSetCategory(category: string) {
+  const skill = ctxMenu.value?.skill
+  closeCtxMenu()
+  if (!skill) return
+  await store.setCategory(skill.installIds, category)
+  if (store.detail?.id === skill.id) await store.openDetail(skill.id)
+}
+
+async function ctxToggleMark() {
+  const skill = ctxMenu.value?.skill
+  closeCtxMenu()
+  if (!skill) return
+  await store.toggleFavorite(skill.id, !skill.favorite)
+}
+
+function ctxDelete() {
+  const skill = ctxMenu.value?.skill
+  closeCtxMenu()
+  const row = skill ? store.installPoints.find((p) => p.id === skill.id) ?? null : null
+  if (row) confirmUninstall.value = row
+}
+
+/** S2-S4 管理弹窗：来源 / 分类 / 标记 */
+const mgr = ref<'source' | 'category' | 'mark' | null>(null)
+/** 分类重命名输入 */
+const renamingCat = ref<{ from: string; to: string } | null>(null)
+
+function catCountAll(): Array<{ name: string; count: number }> {
+  const map = new Map<string, number>()
+  for (const sk of store.aggregated) map.set(sk.category, (map.get(sk.category) ?? 0) + 1)
+  return [...map.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count)
+}
+
+async function addSourceDir() {
+  const dir = await shellPickDir('选择技能目录')
+  if (!dir) return
+  const name = dir.replace(/\\/g, '/').split('/').filter(Boolean).pop() ?? '自定义目录'
+  await store.sourceAdd(name, dir)
+  toasts.value?.pushToast({ tone: 'success', title: '来源已添加', subtitle: `${name} · 扫描后出现技能` })
+}
+
+async function removeSource(id: string, name: string) {
+  await store.sourceDelete(id)
+  toasts.value?.pushToast({ tone: 'info', title: '来源已移除', subtitle: name })
+}
+
+async function doRenameCategory() {
+  if (!renamingCat.value) return
+  const to = renamingCat.value.to.trim()
+  if (!to || to === renamingCat.value.from) {
+    renamingCat.value = null
+    return
+  }
+  await store.renameCategory(renamingCat.value.from, to)
+  renamingCat.value = null
+}
+
+const markedSkills = computed(() => store.aggregated.filter((sk) => sk.favorite))
+
+/** S9 批量导出：逐个 export_skill，汇总提示 */
+async function exportSelected() {
+  const list = store.aggregated.filter((sk) => checked.value.includes(sk.id))
+  if (list.length === 0) return
+  let ok = 0
+  for (const sk of list) {
+    try {
+      await store.exportSkill(sk.id)
+      ok += 1
+    } catch {
+      // 单个失败不中断
+    }
+  }
+  toasts.value?.pushToast({
+    tone: ok === list.length ? 'success' : 'info',
+    title: `已导出 ${ok} / ${list.length} 个技能包`,
+    subtitle: '位置：数据目录/exports',
+  })
+  selecting.value = false
+  checked.value = []
+}
+
+function toggleChecked(id: string) {
+  checked.value = checked.value.includes(id)
+    ? checked.value.filter((x) => x !== id)
+    : [...checked.value, id]
+}
+
 const navTabs = [
   { id: 'source', label: '来源' },
   { id: 'category', label: '分类' },
@@ -152,10 +264,6 @@ function openEditor() {
 // ---------- 同步 ----------
 async function syncOne(skill: AggregatedSkill, targetId: string) {
   await store.sync(skill, targetId)
-}
-
-async function syncAll(skill: AggregatedSkill) {
-  await store.sync(skill)
 }
 
 // ---------- 卸载 ----------
@@ -237,6 +345,14 @@ watch(
           {{ store.scanProgress ? '扫描中…' : '扫描技能目录' }}
         </button>
         <button class="btn ghost" type="button" @click="openWizard">导入</button>
+        <button
+          class="btn ghost"
+          type="button"
+          :disabled="!selecting || checked.length === 0"
+          @click="exportSelected"
+        >
+          {{ checked.length ? `导出 ${checked.length} 项` : '导出' }}
+        </button>
         <button class="btn ghost" type="button" @click="openTrash">回收站</button>
       </template>
     </PageHeader>
@@ -274,6 +390,7 @@ watch(
             <span class="nav-name">{{ s.name }}</span>
             <span v-if="s.readonly" class="ro-tag">只读</span>
           </button>
+          <button class="nav-mgr" type="button" @click="mgr = 'source'">来源管理</button>
         </template>
 
         <template v-else-if="store.navTab === 'category'">
@@ -291,6 +408,7 @@ watch(
             <span class="nav-name">{{ name }}</span>
             <span class="nav-count">{{ count }}</span>
           </button>
+          <button class="nav-mgr" type="button" @click="mgr = 'category'">分类管理</button>
         </template>
 
         <template v-else-if="store.navTab === 'mark'">
@@ -300,6 +418,7 @@ watch(
           <button class="nav-item" :class="{ active: store.markFilter === 'fav' }" type="button" @click="store.markFilter = 'fav'">
             ★ 已收藏
           </button>
+          <button class="nav-mgr" type="button" @click="mgr = 'mark'">标记管理</button>
         </template>
 
         <template v-else>
@@ -311,6 +430,31 @@ watch(
       <!-- 列表自适应 -->
       <div class="list">
         <div class="list-tools">
+          <div class="seg">
+            <button
+              class="seg-item"
+              :class="{ active: viewMode === 'card' }"
+              type="button"
+              @click="viewMode = 'card'"
+            >
+              卡片
+            </button>
+            <button
+              class="seg-item"
+              :class="{ active: viewMode === 'list' }"
+              type="button"
+              @click="viewMode = 'list'"
+            >
+              列表
+            </button>
+          </div>
+          <button
+            class="mini"
+            type="button"
+            @click="selecting = !selecting; checked = []"
+          >
+            {{ selecting ? '退出多选' : '多选' }}
+          </button>
           <input v-model="store.query" class="search" type="text" placeholder="搜索技能" @keyup.esc="store.query = ''" />
           <select v-model="store.sort" class="sort">
             <option value="updated">最近更新</option>
@@ -319,13 +463,40 @@ watch(
           </select>
         </div>
 
+        <!-- S8 卡片视图 -->
+        <div v-if="viewMode === 'card'" class="cardgrid">
+          <div
+            v-for="s in store.filtered"
+            :key="s.id"
+            class="skcard"
+            :class="{ selected: s.id === store.selectedId, checked: checked.includes(s.id) }"
+            @click="selecting ? toggleChecked(s.id) : select(s)"
+            @contextmenu.prevent="openCtxMenu($event, s)"
+          >
+            <span v-if="selecting" class="cbx" :class="{ on: checked.includes(s.id) }" />
+            <div class="skcard-top">
+              <span class="skcard-name">{{ s.name }}</span>
+              <span v-if="s.favorite" class="fav-dot">★</span>
+            </div>
+            <div class="skcard-desc">{{ s.description || '（无描述）' }}</div>
+            <div class="skcard-foot">
+              <span class="cat-tag">{{ s.category }}</span>
+              <span v-if="s.installCount > 1" class="installs-badge">{{ s.installCount }} 处</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- S8 列表视图（原行式） -->
+        <template v-else>
         <div
           v-for="s in store.filtered"
           :key="s.id"
           class="row"
-          :class="{ selected: s.id === store.selectedId }"
-          @click="select(s)"
+          :class="{ selected: s.id === store.selectedId, checked: checked.includes(s.id) }"
+          @click="selecting ? toggleChecked(s.id) : select(s)"
+          @contextmenu.prevent="openCtxMenu($event, s)"
         >
+          <span v-if="selecting" class="cbx small" :class="{ on: checked.includes(s.id) }" />
           <span class="row-text">
             <span class="row-name">
               {{ s.name }}
@@ -336,9 +507,9 @@ watch(
           <span class="row-meta">
             <span class="cat-tag">{{ s.category }}</span>
             <span v-if="s.version" class="ver mono">v{{ s.version }}</span>
-            <button class="mini sync" type="button" title="同步到所有未安装宿主" @click.stop="syncAll(s)">同步</button>
           </span>
         </div>
+        </template>
         <!-- F-04 加载骨架 -->
         <div v-if="store.loading && store.installPoints.length === 0" class="skeletons">
           <Skeleton v-for="i in 6" :key="i" height="56px" radius="12px" />
@@ -382,9 +553,8 @@ watch(
             <div class="meta-line"><span>分类</span><b>{{ selected.category }}</b></div>
             <div class="meta-line"><span>最近更新</span><b>{{ new Date(selected.updatedAt).toLocaleString() }}</b></div>
             <div class="actions">
-              <button class="btn primary wide" type="button" @click="syncAll(selected)">同步到所有未安装宿主</button>
               <button class="btn ghost" type="button" @click="exportSkill(selected.id)">导出</button>
-              <button class="btn ghost" type="button" @click="openEditor">编辑</button>
+              <button class="btn primary" type="button" @click="openEditor">编辑</button>
             </div>
           </template>
 
@@ -522,6 +692,94 @@ watch(
       </div>
     </Teleport>
 
+    <!-- S7 技能右键菜单：分类▸ / 标记 / 删除 -->
+    <Teleport to="body">
+      <div v-if="ctxMenu" class="ctx-scrim" @click="closeCtxMenu" @contextmenu.prevent="closeCtxMenu">
+        <div class="ctx-menu" :style="{ left: `${ctxMenu.x}px`, top: `${ctxMenu.y}px` }">
+          <button class="ctx-item" type="button" @click="closeCtxMenu(); select(ctxMenu.skill)">查看详情</button>
+          <div class="ctx-row">
+            <button
+              class="ctx-item has-sub"
+              :class="{ open: ctxSub === 'category' }"
+              type="button"
+              @click.stop="ctxSub = ctxSub === 'category' ? null : 'category'"
+            >
+              分类<span class="sub-arrow">▸</span>
+            </button>
+            <div v-if="ctxSub === 'category'" class="ctx-submenu">
+              <button
+                v-for="c in catCountAll()"
+                :key="c.name"
+                class="ctx-item"
+                :class="{ on: ctxMenu.skill.category === c.name }"
+                type="button"
+                @click.stop="ctxSetCategory(c.name)"
+              >
+                {{ c.name }}
+              </button>
+              <button class="ctx-item muted" type="button" @click.stop="ctxSetCategory('未分类')">设为未分类</button>
+            </div>
+          </div>
+          <button class="ctx-item" type="button" @click="ctxToggleMark">
+            {{ ctxMenu.skill.favorite ? '取消标记' : '★ 标记' }}
+          </button>
+          <button class="ctx-item danger" type="button" @click="ctxDelete">删除…</button>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- S2-S4 管理弹窗（来源 / 分类 / 标记） -->
+    <Teleport to="body">
+      <div v-if="mgr" class="scrim" @click.self="mgr = null">
+        <div class="mgr-dialog">
+          <div class="insp-head">
+            <h2>{{ { source: '来源管理', category: '分类管理', mark: '标记管理' }[mgr] }}</h2>
+            <span class="spacer" />
+            <button class="mini" type="button" @click="mgr = null">关闭</button>
+          </div>
+
+          <!-- 来源 -->
+          <template v-if="mgr === 'source'">
+            <div v-for="src in store.sources" :key="src.id" class="mgr-row">
+              <span class="src-dot" :style="{ background: src.color ?? '#5B6B7C' }" />
+              <span class="mgr-name">{{ src.name }}</span>
+              <span class="mgr-path mono">{{ src.path }}</span>
+              <button class="mini danger" type="button" @click="removeSource(src.id, src.name)">移除</button>
+            </div>
+            <button class="btn ghost" type="button" @click="addSourceDir">＋ 添加目录</button>
+            <div class="hint">移除来源只删索引，不动磁盘上的技能目录。</div>
+          </template>
+
+          <!-- 分类 -->
+          <template v-else-if="mgr === 'category'">
+            <div v-for="c in catCountAll()" :key="c.name" class="mgr-row">
+              <template v-if="renamingCat && renamingCat.from === c.name">
+                <input v-model="renamingCat.to" class="mgr-input" @keydown.enter="doRenameCategory" />
+                <button class="mini" type="button" @click="doRenameCategory">保存</button>
+                <button class="mini" type="button" @click="renamingCat = null">取消</button>
+              </template>
+              <template v-else>
+                <span class="mgr-name">{{ c.name }}</span>
+                <span class="mgr-count">{{ c.count }} 个</span>
+                <button class="mini" type="button" @click="renamingCat = { from: c.name, to: c.name }">重命名</button>
+              </template>
+            </div>
+            <div class="hint">分类来自技能元数据（meta.category），重命名会批量改写该分类下全部技能。</div>
+          </template>
+
+          <!-- 标记 -->
+          <template v-else>
+            <div v-for="sk in markedSkills" :key="sk.id" class="mgr-row">
+              <span class="mgr-name">★ {{ sk.name }}</span>
+              <span class="mgr-count">{{ sk.installCount }} 处安装</span>
+              <button class="mini" type="button" @click="store.toggleFavorite(sk.id, false)">取消标记</button>
+            </div>
+            <div v-if="markedSkills.length === 0" class="hint">还没有标记的技能。</div>
+          </template>
+        </div>
+      </div>
+    </Teleport>
+
     <!-- 回收站 -->
     <Teleport to="body">
       <div v-if="trashOpen" class="scrim" @click.self="trashOpen = false">
@@ -560,6 +818,253 @@ watch(
   flex: 1;
   min-height: 0;
   gap: 16px;
+}
+/* S8 卡片视图 */
+.cardgrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(0, 1fr));
+  grid-auto-rows: 118px;
+  gap: 12px;
+  align-content: start;
+  flex: 1;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+.skcard {
+  position: relative;
+  min-width: 0;
+  border-radius: var(--ck-radius-l);
+  background: var(--ck-panel);
+  border: 1px solid var(--ck-line);
+  box-shadow: var(--ck-shadow-e1);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: default;
+}
+.skcard:hover {
+  box-shadow: var(--ck-shadow-e2);
+}
+.skcard.selected,
+.skcard.checked {
+  border-color: var(--ck-accent);
+  background: var(--ck-accent-soft);
+}
+.skcard-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.skcard-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ck-on-surface);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fav-dot {
+  color: #de8b2e;
+  font-size: 11px;
+  flex: none;
+}
+.skcard-desc {
+  flex: 1;
+  min-height: 0;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--ck-on-surface-3);
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.skcard-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+/* 多选复选框 */
+.cbx {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  border: 1px solid var(--ck-line-strong);
+  background: var(--ck-panel);
+}
+.cbx.small {
+  position: static;
+  flex: none;
+}
+.cbx.on {
+  background: var(--ck-accent);
+  border-color: var(--ck-accent);
+}
+/* 视图切换 + 管理按钮 */
+.seg {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--ck-radius-m);
+  background: var(--ck-panel-sunken);
+  flex: none;
+}
+.seg-item {
+  height: 24px;
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--ck-radius-s);
+  background: transparent;
+  color: var(--ck-on-surface-3);
+  font-size: 11px;
+  cursor: pointer;
+}
+.seg-item.active {
+  background: var(--ck-panel);
+  color: var(--ck-on-surface);
+  box-shadow: var(--ck-shadow-e1);
+}
+.nav-mgr {
+  margin-top: 6px;
+  height: 30px;
+  border: 1px dashed var(--ck-line-strong);
+  border-radius: var(--ck-radius-m);
+  background: transparent;
+  color: var(--ck-on-surface-3);
+  font-size: 11px;
+  cursor: pointer;
+  font-family: var(--ck-font);
+}
+.nav-mgr:hover {
+  color: var(--ck-accent);
+  border-color: var(--ck-accent);
+}
+/* 管理弹窗 */
+.mgr-dialog {
+  width: 560px;
+  max-height: 520px;
+  overflow: auto;
+  border-radius: var(--ck-radius-xl);
+  background: var(--ck-panel);
+  border: 1px solid var(--ck-line-strong);
+  box-shadow: var(--ck-shadow-e3);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.mgr-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--ck-line);
+  border-radius: var(--ck-radius-m);
+}
+.mgr-name {
+  flex: none;
+  max-width: 150px;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mgr-path {
+  flex: 1;
+  min-width: 0;
+  font-size: 10px;
+  color: var(--ck-on-surface-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mgr-count {
+  flex: 1;
+  font-size: 11px;
+  color: var(--ck-on-surface-3);
+}
+.mgr-input {
+  flex: 1;
+  height: 26px;
+  border: 1px solid var(--ck-line);
+  border-radius: var(--ck-radius-s);
+  background: var(--ck-panel-sunken);
+  color: var(--ck-on-surface);
+  padding: 0 8px;
+  font-size: 12px;
+  outline: none;
+}
+/* 右键菜单（与应用域同款） */
+.ctx-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+}
+.ctx-menu {
+  position: fixed;
+  min-width: 160px;
+  padding: 4px;
+  border-radius: var(--ck-radius-m);
+  background: var(--ck-panel);
+  border: 1px solid var(--ck-line-strong);
+  box-shadow: var(--ck-shadow-e3);
+  display: flex;
+  flex-direction: column;
+}
+.ctx-row {
+  position: relative;
+}
+.ctx-item {
+  height: 30px;
+  padding: 0 12px;
+  border: none;
+  border-radius: var(--ck-radius-s);
+  background: transparent;
+  color: var(--ck-on-surface);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  font-family: var(--ck-font);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.ctx-item:hover {
+  background: var(--ck-accent-soft);
+  color: var(--ck-accent);
+}
+.ctx-item.on {
+  color: var(--ck-accent);
+}
+.ctx-item.muted {
+  color: var(--ck-on-surface-3);
+}
+.ctx-item.danger {
+  color: var(--ck-danger);
+}
+.ctx-submenu {
+  position: absolute;
+  left: calc(100% + 4px);
+  top: -4px;
+  min-width: 140px;
+  padding: 4px;
+  border-radius: var(--ck-radius-m);
+  background: var(--ck-panel);
+  border: 1px solid var(--ck-line-strong);
+  box-shadow: var(--ck-shadow-e3);
+  display: flex;
+  flex-direction: column;
+  z-index: 1;
+}
+.sub-arrow {
+  font-size: 10px;
+  color: var(--ck-on-surface-3);
 }
 /* 导航 224 */
 .nav {

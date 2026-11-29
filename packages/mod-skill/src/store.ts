@@ -296,6 +296,34 @@ export const useSkillStore = defineStore('skill', {
       return await ipc('skill', 'import_zip', { path, targetId })
     },
 
+    /** 批量设置分类（右键归类 / 分类管理重命名） */
+    async setCategory(ids: string[], category: string) {
+      if (DEMO) return
+      await ipc('skill', 'set_category', { ids, category })
+      await this.load()
+    },
+
+    /** 分类重命名：把某分类下全部技能改到新名 */
+    async renameCategory(from: string, to: string) {
+      if (DEMO) return
+      await ipc('skill', 'set_category', { ids: [], from, category: to })
+      await this.load()
+    },
+
+    /** 来源管理：添加目录 */
+    async sourceAdd(name: string, path: string) {
+      if (DEMO) return
+      await ipc('skill', 'source_add', { name, path })
+      await this.load()
+    },
+
+    /** 来源管理：删除来源（连带其安装点索引） */
+    async sourceDelete(id: string) {
+      if (DEMO) return
+      await ipc('skill', 'source_delete', { id })
+      await this.load()
+    },
+
     async uninstall(id: string) {
       if (DEMO) {
         this.installPoints = this.installPoints.filter((s) => s.id !== id)
