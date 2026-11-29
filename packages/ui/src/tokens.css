@@ -46,8 +46,18 @@
   --ck-line: rgba(255, 255, 255, 0.1);
   --ck-line-strong: rgba(255, 255, 255, 0.2);
   --ck-accent: #7c88f0;
+  --ck-accent-hover: #8d97f4;
   --ck-accent-soft: rgba(124, 136, 240, 0.14);
   --ck-track: rgba(255, 255, 255, 0.12);
+  /* 语义色暗色版：提亮一档保证对比度 */
+  --ck-success: #2fbf7c;
+  --ck-warning: #e79b3d;
+  --ck-danger: #e56060;
+  --ck-danger-soft: rgba(229, 96, 96, 0.14);
+  /* 暗色阴影更深更实（亮色阴影在暗底不可见） */
+  --ck-shadow-e1: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --ck-shadow-e2: 0 4px 12px rgba(0, 0, 0, 0.45);
+  --ck-shadow-e3: 0 12px 32px rgba(0, 0, 0, 0.55);
 }
 
 @media (prefers-reduced-motion: reduce) {

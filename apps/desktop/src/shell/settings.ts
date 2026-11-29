@@ -8,9 +8,14 @@ import { configGet, configSet, shellInfo, type ShellInfo } from '@ck/kernel'
 /** brief 定稿的七个强调色候选 */
 export const ACCENTS = ['#22867C', '#3E6BD4', '#2C8FD6', '#E05252', '#7A63CF', '#DE8B2E', '#1F9D62'] as const
 
+export type ThemeMode = 'light' | 'dark' | 'auto'
+
 export const useSettingsStore = defineStore('settings', {
   state: () => ({
     accent: '#22867C' as string,
+    /** G-01 外观主题：亮 / 暗 / 跟随系统（brief：tokens 已备暗色令牌组） */
+    theme: 'light' as ThemeMode,
+    systemDark: false,
     /** 上次停留页面（W-01 问候头「上次停在」） */
     lastPath: '' as string,
     lastPathAt: 0,
@@ -24,39 +29,70 @@ export const useSettingsStore = defineStore('settings', {
       document.documentElement.style.setProperty('--ck-accent', color)
     },
 
+    /** 主题 → data-theme；auto 跟随系统并监听变化 */
+    applyTheme() {
+      const dark = this.theme === 'dark' || (this.theme === 'auto' && this.systemDark)
+      if (dark) document.documentElement.dataset.theme = 'dark'
+      else delete document.documentElement.dataset.theme
+    },
+
+    async setTheme(theme: ThemeMode) {
+      this.theme = theme
+      this.applyTheme()
+      await this.persist()
+    },
+
+    async persist() {
+      await configSet('settings', {
+        accent: this.accent,
+        theme: this.theme,
+        lastPath: this.lastPath,
+        lastPathAt: this.lastPathAt,
+      })
+    },
+
     async init() {
       try {
-        const saved = await configGet<{ accent?: string; lastPath?: string; lastPathAt?: number }>('settings')
+        const saved = await configGet<{
+          accent?: string
+          theme?: ThemeMode
+          lastPath?: string
+          lastPathAt?: number
+        }>('settings')
         if (saved?.accent) this.accent = saved.accent
+        if (saved?.theme) this.theme = saved.theme
         this.lastPath = saved?.lastPath ?? ''
         this.lastPathAt = saved?.lastPathAt ?? 0
         this.info = await shellInfo()
+        this.systemDark =
+          typeof window !== 'undefined' &&
+          window.matchMedia('(prefers-color-scheme: dark)').matches
+        // 系统主题变化时 auto 模式跟随
+        window
+          .matchMedia('(prefers-color-scheme: dark)')
+          .addEventListener('change', (e) => {
+            this.systemDark = e.matches
+            if (this.theme === 'auto') this.applyTheme()
+          })
       } catch {
         // 非 tauri 运行时用默认
       }
       this.applyAccent(this.accent)
+      this.applyTheme()
       this.ready = true
     },
 
     async setAccent(color: string) {
       this.accent = color
       this.applyAccent(color)
-      await configSet('settings', {
-        accent: this.accent,
-        lastPath: this.lastPath,
-        lastPathAt: this.lastPathAt,
-      })
+      await this.persist()
     },
 
     /** 记录当前页面（离开页面时调用，W-01 问候头用） */
     async touchLastPath(path: string) {
       this.lastPath = path
       this.lastPathAt = Date.now()
-      await configSet('settings', {
-        accent: this.accent,
-        lastPath: this.lastPath,
-        lastPathAt: this.lastPathAt,
-      })
+      await this.persist()
     },
   },
 })

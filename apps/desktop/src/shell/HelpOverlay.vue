@@ -4,18 +4,20 @@
  * 内容与设置页「常规」节的清单同源（此处独立渲染，brief 要求帮助为独立浮层）。
  */
 import { onBeforeUnmount, onMounted, ref } from 'vue'
-import { escStack } from '@ck/kernel'
+import { escStack, usePlatform } from '@ck/kernel'
 
 const open = ref(false)
+const { isMac } = usePlatform()
+const mod = isMac ? '⌘' : 'Ctrl'
 
 const SHORTCUTS = [
-  ['⌘/Ctrl + K', '命令面板（任何位置）'],
-  ['Ctrl + Alt + Space', '命令面板（全局热键，Windows）'],
+  [`${mod} + K`, '命令面板（任何位置）'],
+  [isMac ? '⌥ Space' : 'Ctrl + Alt + Space', '命令面板（全局热键）'],
   ['?', '快捷键帮助（本浮层）'],
-  ['Esc', '逐层退出：浮层 → 多选 → 清空搜索 → 全屏'],
-  ['⌘/Ctrl + [', '返回工作台'],
+  ['Esc', '逐层退出：浮层 → 多选 → 编辑器 → 全屏'],
+  [`${mod} + [`, '返回工作台'],
   ['↑↓ / Enter', '命令面板选择与执行'],
-  ['⌘/Ctrl + S', '技能编辑器保存'],
+  [`${mod} + S`, '技能编辑器保存'],
   ['双击', '应用卡 / 技能行 / 命令行启动'],
   ['长按 450ms', '应用卡进入多选'],
 ]

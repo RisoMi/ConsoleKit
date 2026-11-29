@@ -6,9 +6,18 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { PageHeader } from '@ck/ui'
-import { revealPath } from '@ck/kernel'
+import { revealPath, usePlatform } from '@ck/kernel'
 import { registry } from '../registry'
-import { useSettingsStore, ACCENTS } from './settings'
+import { useSettingsStore, ACCENTS, type ThemeMode } from './settings'
+
+const { isMac } = usePlatform()
+const mod = isMac ? '⌘' : 'Ctrl'
+
+const THEMES: Array<{ id: ThemeMode; label: string; chip: string }> = [
+  { id: 'light', label: '亮色', chip: 'linear-gradient(135deg, #f4f5f8 50%, #ffffff 50%)' },
+  { id: 'dark', label: '暗色', chip: 'linear-gradient(135deg, #1f2027 50%, #16171c 50%)' },
+  { id: 'auto', label: '跟随系统', chip: 'linear-gradient(135deg, #f4f5f8 50%, #16171c 50%)' },
+]
 
 const router = useRouter()
 const settings = useSettingsStore()
@@ -26,12 +35,12 @@ onMounted(() => {
 })
 
 const SHORTCUTS = [
-  ['⌘/Ctrl + K', '命令面板'],
-  ['Ctrl + Alt + Space', '命令面板（全局热键）'],
+  [`${mod} + K`, '命令面板'],
+  [isMac ? '⌥ Space' : 'Ctrl + Alt + Space', '命令面板（全局热键）'],
   ['?', '快捷键帮助'],
   ['Esc', '逐层退出（浮层 / 多选 / 编辑器）'],
-  ['⌘/Ctrl + [', '返回工作台'],
-  ['⌘/Ctrl + S', '编辑器保存（技能编辑器内）'],
+  [`${mod} + [`, '返回工作台'],
+  [`${mod} + S`, '编辑器保存（技能编辑器内）'],
 ]
 
 const domainNames = computed(() => registry.all().map((m) => m.id))
@@ -70,9 +79,23 @@ async function openDataDir() {
           </div>
         </section>
 
-        <!-- 外观：强调色 -->
+        <!-- 外观：主题 + 强调色 -->
         <section v-else-if="active === 'appearance'">
-          <h2>强调色</h2>
+          <h2>主题</h2>
+          <div class="theme-row">
+            <button
+              v-for="t in THEMES"
+              :key="t.id"
+              class="theme-opt"
+              :class="{ active: settings.theme === t.id }"
+              type="button"
+              @click="settings.setTheme(t.id)"
+            >
+              <span class="theme-chip" :style="{ background: t.chip }" />
+              {{ t.label }}
+            </button>
+          </div>
+          <h2 style="margin-top: 24px">强调色</h2>
           <div class="swatches">
             <button
               v-for="c in ACCENTS"
@@ -186,6 +209,34 @@ async function openDataDir() {
 }
 .break {
   word-break: break-all;
+}
+.theme-row {
+  display: flex;
+  gap: 8px;
+}
+.theme-opt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 14px;
+  border: 1px solid var(--ck-line);
+  border-radius: var(--ck-radius-m);
+  background: var(--ck-panel-sunken);
+  color: var(--ck-on-surface-2);
+  font-size: 12px;
+  cursor: pointer;
+  font-family: var(--ck-font);
+}
+.theme-opt.active {
+  border-color: var(--ck-accent);
+  color: var(--ck-accent);
+}
+.theme-chip {
+  width: 14px;
+  height: 14px;
+  border-radius: 7px;
+  border: 1px solid var(--ck-line-strong);
 }
 .swatches {
   display: flex;
