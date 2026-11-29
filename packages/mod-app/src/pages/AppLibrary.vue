@@ -297,7 +297,7 @@ const ctxMenu = ref<{ x: number; y: number; item: AppRow } | null>(null)
 
 function openCtxMenu(e: MouseEvent, it: AppRow) {
   ctxMenu.value = {
-    x: Math.min(e.clientX, window.innerWidth - 180),
+    x: Math.min(e.clientX, window.innerWidth - 320),
     y: Math.min(e.clientY, window.innerHeight - 240),
     item: it,
   }
@@ -738,33 +738,37 @@ function onAssignChange() {
       <div v-if="ctxMenu" class="ctx-scrim" @click="closeCtxMenu" @contextmenu.prevent="closeCtxMenu">
         <div class="ctx-menu" :style="{ left: `${ctxMenu.x}px`, top: `${ctxMenu.y}px` }">
           <button class="ctx-item" type="button" @click="ctxRun('launch')">启动</button>
-          <button
-            class="ctx-item has-sub"
-            type="button"
-            @click.stop="ctxSub = ctxSub === 'category' ? null : 'category'"
-          >
-            分类<span class="sub-arrow">▸</span>
-          </button>
-          <!-- 分类子菜单：现有分类 / 新建 / 移出 -->
-          <div v-if="ctxSub === 'category'" class="ctx-sub">
+          <!-- 分类：级联二级面板（右侧弹出，brief F-02 多级菜单形态） -->
+          <div class="ctx-row">
             <button
-              v-for="g in store.groups"
-              :key="g.id"
-              class="ctx-item"
-              :class="{ on: ctxMenu.item.groupId === g.id }"
+              class="ctx-item has-sub"
+              :class="{ open: ctxSub === 'category' }"
               type="button"
-              @click.stop="ctxAssignTo(g.id)"
+              @click.stop="ctxSub = ctxSub === 'category' ? null : 'category'"
             >
-              {{ g.name }}
+              分类<span class="sub-arrow">▸</span>
             </button>
-            <button
-              v-if="ctxMenu.item.groupId !== null"
-              class="ctx-item muted"
-              type="button"
-              @click.stop="ctxAssignTo(null)"
-            >
-              移出分类
-            </button>
+            <div v-if="ctxSub === 'category'" class="ctx-submenu">
+              <button
+                v-for="g in store.groups"
+                :key="g.id"
+                class="ctx-item"
+                :class="{ on: ctxMenu.item.groupId === g.id }"
+                type="button"
+                @click.stop="ctxAssignTo(g.id)"
+              >
+                {{ g.name }}
+              </button>
+              <button
+                v-if="ctxMenu.item.groupId !== null"
+                class="ctx-item muted"
+                type="button"
+                @click.stop="ctxAssignTo(null)"
+              >
+                移出分类
+              </button>
+              <div v-if="store.groups.length === 0" class="ctx-empty">还没有分类，页面头「新建分类」创建。</div>
+            </div>
           </div>
           <button class="ctx-item" type="button" @click="ctxRun('reveal')">在资源管理器中显示</button>
           <button class="ctx-item" type="button" @click="ctxRun('edit')">编辑…</button>
@@ -1053,17 +1057,39 @@ function onAssignChange() {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  min-width: 150px;
+}
+.ctx-item.has-sub.open {
+  background: var(--ck-accent-soft);
+  color: var(--ck-accent);
 }
 .sub-arrow {
   font-size: 10px;
   color: var(--ck-on-surface-3);
 }
-.ctx-sub {
-  margin: 2px 0 2px 12px;
-  padding-left: 4px;
-  border-left: 2px solid var(--ck-line);
+.ctx-row {
+  position: relative;
+}
+/* 级联二级面板：父项右侧弹出（brief F-02 多级菜单） */
+.ctx-submenu {
+  position: absolute;
+  left: calc(100% + 4px);
+  top: -4px;
+  min-width: 140px;
+  padding: 4px;
+  border-radius: var(--ck-radius-m);
+  background: var(--ck-panel);
+  border: 1px solid var(--ck-line-strong);
+  box-shadow: var(--ck-shadow-e3);
   display: flex;
   flex-direction: column;
+  z-index: 1;
+}
+.ctx-empty {
+  padding: 8px 10px;
+  font-size: 11px;
+  color: var(--ck-on-surface-3);
+  white-space: nowrap;
 }
 .ctx-item.on {
   color: var(--ck-accent);
