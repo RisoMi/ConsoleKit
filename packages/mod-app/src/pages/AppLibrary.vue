@@ -790,28 +790,16 @@ function onAssignChange() {
               分类<span class="sub-arrow">▸</span>
             </button>
             <div v-if="ctxSub === 'category'" class="ctx-submenu">
-              <div
+              <button
                 v-for="g in store.groups"
                 :key="g.id"
-                class="ctx-row cat-line"
+                class="ctx-item"
+                :class="{ on: ctxMenu.item.groupId === g.id }"
+                type="button"
+                @click.stop="ctxAssignTo(g.id)"
               >
-                <button
-                  class="ctx-item"
-                  :class="{ on: ctxMenu.item.groupId === g.id }"
-                  type="button"
-                  @click.stop="ctxAssignTo(g.id)"
-                >
-                  {{ g.name }}
-                </button>
-                <button
-                  class="cat-del"
-                  type="button"
-                  title="删除分类"
-                  @click.stop="confirmCat = { id: g.id, name: g.name }"
-                >
-                  ✕
-                </button>
-              </div>
+                {{ g.name }}
+              </button>
               <button
                 v-if="ctxMenu.item.groupId !== null"
                 class="ctx-item muted"
@@ -1137,15 +1125,6 @@ function onAssignChange() {
   display: flex;
   flex-direction: column;
   z-index: 1;
-}
-.cat-line {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-.cat-line .ctx-item {
-  flex: 1;
-  min-width: 0;
 }
 .cat-del {
   width: 20px;
