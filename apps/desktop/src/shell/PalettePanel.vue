@@ -12,6 +12,8 @@ import { paletteState } from './paletteState'
 const router = useRouter()
 
 const query = ref('')
+/** 防抖后的检索词：输入框即时回显，结果计算延迟 120ms（brief §9，契约由壳统一做） */
+const searchQuery = ref('')
 const cursor = ref(0)
 const listEl = ref<HTMLElement | null>(null)
 let debounceTimer: number | null = null
@@ -57,11 +59,12 @@ function readHistory(): string[] {
 }
 
 const results = computed<Row[]>(() => {
-  const q = query.value.trim()
+  const q = searchQuery.value.trim()
 
   // 斜杠命令：过滤前缀
   if (q.startsWith('/')) {
     return SLASH_COMMANDS.filter((c) => c.cmd.startsWith(q.toLowerCase())).map((c) => ({
+      // 斜杠命令是静态清单，无需防抖感知延迟
       group: '斜杠命令',
       label: `${c.cmd} — ${c.label}`,
       run: () => {
@@ -107,7 +110,7 @@ const results = computed<Row[]>(() => {
   }
 
   // 历史组：只做提示，不做再执行（避免悬空引用）
-  if (!q) {
+  if (!searchQuery.value.trim()) {
     for (const h of readHistory().slice(0, 3)) {
       rows.push({ group: '最近', label: h, run: () => {} })
     }
@@ -115,11 +118,11 @@ const results = computed<Row[]>(() => {
   return rows
 })
 
-watch(query, () => {
-  cursor.value = 0
+watch(query, (v) => {
   if (debounceTimer !== null) clearTimeout(debounceTimer)
   debounceTimer = window.setTimeout(() => {
-    // paletteSearch 在 results computed 内已随 query 触发；此处仅作为防抖节流点
+    searchQuery.value = v
+    cursor.value = 0
   }, 120)
 })
 

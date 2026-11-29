@@ -107,6 +107,10 @@ async function openDataDir() {
         <section v-else>
           <h2>关于 ConsoleKit</h2>
           <div class="kv"><span class="val">版本</span><b>v{{ settings.info?.version ?? 'dev' }}</b></div>
+          <div class="kv">
+            <span class="val">冷启动（指标 2s）</span>
+            <b>{{ settings.info?.bootMs != null ? `${settings.info.bootMs} ms` : '—' }}</b>
+          </div>
           <div class="kv"><span class="val">已装配域</span><b>{{ domainNames.join(' / ') }}</b></div>
           <div class="kv"><span class="val">形态</span><b>Tauri 2 · Vue 3 · TypeScript · Rust</b></div>
           <p class="note">本机工作台：应用、技能、命令的三域集合。拔掉任一域模块，壳照常运行。</p>

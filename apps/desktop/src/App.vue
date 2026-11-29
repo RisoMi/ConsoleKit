@@ -5,6 +5,7 @@
  */
 import { onBeforeUnmount, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
+import { listenTopic } from '@ck/kernel'
 import WindowChrome from './shell/WindowChrome.vue'
 import PalettePanel from './shell/PalettePanel.vue'
 import HelpOverlay from './shell/HelpOverlay.vue'
@@ -24,12 +25,6 @@ function onKey(e: KeyboardEvent) {
     paletteState.open = !paletteState.open
     return
   }
-  // Ctrl+Alt+Space：全局热键（brief：避开 Win 键系统占用）
-  if (e.ctrlKey && e.altKey && e.code === 'Space') {
-    e.preventDefault()
-    paletteState.open = true
-    return
-  }
   if (typing) return
   // ⌘/Ctrl+[ 返回工作台（brief W-01 返回路径）
   if ((e.ctrlKey || e.metaKey) && e.key === '[') {
@@ -41,6 +36,10 @@ function onKey(e: KeyboardEvent) {
 onMounted(() => {
   window.addEventListener('keydown', onKey)
   void settings.init()
+  // 真·全局热键（Rust global-shortcut 插件）：窗口未聚焦也能唤起面板
+  void listenTopic('ck.palette', () => {
+    paletteState.open = !paletteState.open
+  })
 })
 
 onBeforeUnmount(() => {

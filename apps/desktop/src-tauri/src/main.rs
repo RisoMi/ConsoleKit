@@ -7,6 +7,8 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use tauri_plugin_global_shortcut::GlobalShortcutExt;
+
 use ck_kernel::{
     ConfigStore, DomainId, DomainModule, DomainStats, EventBus, KernelDb, ModuleRegistry,
     PaletteItem,
@@ -140,6 +142,7 @@ fn shell_info(state: tauri::State<AppState>) -> Result<serde_json::Value, String
     Ok(serde_json::json!({
         "dataDir": dir,
         "version": env!("CARGO_PKG_VERSION"),
+        "bootMs": BOOT_T0.get().map(|t| t.elapsed().as_millis() as u64),
     }))
 }
 
@@ -156,8 +159,23 @@ fn shell_reveal(path: String) -> Result<(), String> {
     Ok(())
 }
 
+/// 启动指标打点（方案 M5「指标 2s」）：进程起点 → shell_info 被 hub 调用时差值即冷启动耗时
+static BOOT_T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
 fn main() {
+    let _ = BOOT_T0.set(std::time::Instant::now());
     tauri::Builder::default()
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    // 真·全局热键（brief W-02：Windows Ctrl+Alt+Space / macOS ⌥Space），
+                    // 窗口未聚焦也生效；按一次切换面板开合
+                    if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        let _ = app.emit("ck.palette", ());
+                    }
+                })
+                .build(),
+        )
         .setup(|app| {
             let handle = app.handle().clone();
 
@@ -202,6 +220,12 @@ fn main() {
                 config,
                 registry,
             });
+            // 注册系统级快捷键（Rust 侧注册，无需前端 capability）
+            let _ = if cfg!(target_os = "macos") {
+                app.global_shortcut().register("alt+space")
+            } else {
+                app.global_shortcut().register("ctrl+alt+space")
+            };
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
