@@ -25,7 +25,7 @@ const viewMode = ref<ViewMode>('icon')
 const activeCategory = ref<string>('全部')
 const query = ref('')
 
-// F-02 右键菜单「分类」子菜单 + 新建分类对话框
+// F-02 右键菜单「分类」子菜单 + 新建分类对话框（入口在页面头统一按钮区，命令域「新建命令」同款）
 const ctxSub = ref<'category' | null>(null)
 const newCatDialog = ref(false)
 const newCatName = ref('')
@@ -450,6 +450,9 @@ function onAssignChange() {
           >
             {{ store.scanning ? '扫描中…' : '扫描本机' }}
           </button>
+          <button class="btn ghost" type="button" @click="newCatPendingApp = null; newCatName = ''; newCatDialog = true">
+            新建分类
+          </button>
           <button class="btn ghost" type="button" @click="openEditor()">添加应用</button>
         </template>
       </template>
@@ -702,7 +705,7 @@ function onAssignChange() {
       @cancel="confirmBatchRemove = false"
     />
 
-    <!-- 新建分类对话框（右键菜单「＋ 新建分类…」入口） -->
+    <!-- 新建分类对话框（筛选条右侧统一按钮入口） -->
     <Teleport to="body">
       <div v-if="newCatDialog" class="scrim" @click.self="newCatDialog = false">
         <div class="cat-dialog">
@@ -753,9 +756,6 @@ function onAssignChange() {
               @click.stop="ctxAssignTo(g.id)"
             >
               {{ g.name }}
-            </button>
-            <button class="ctx-item" type="button" @click.stop="newCatPendingApp = ctxMenu.item; ctxSub = null; newCatDialog = true">
-              ＋ 新建分类…
             </button>
             <button
               v-if="ctxMenu.item.groupId !== null"
