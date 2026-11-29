@@ -1019,14 +1019,17 @@ function onAssignChange() {
 /* 图标网格 */
 .grid {
   display: grid;
-  grid-template-columns: repeat(8, 1fr);
+  /* 8 列等宽：minmax(0,1fr) 压掉 auto 下限，长应用名不再把某列撑宽（修复"二三列很宽"） */
+  grid-template-columns: repeat(8, minmax(0, 1fr));
   gap: 12px;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   align-content: start;
   flex: 1;
 }
 .card {
   position: relative;
+  min-width: 0;
   height: 125px;
   border-radius: var(--ck-radius-l);
   background: var(--ck-panel);
@@ -1344,6 +1347,9 @@ function onAssignChange() {
 .lrow:last-child {
   border-bottom: none;
 }
+.lrow {
+  min-width: 0;
+}
 .lrow:hover {
   background: var(--ck-panel-sunken);
 }
@@ -1497,7 +1503,7 @@ function onAssignChange() {
 .skeletons {
   grid-column: 1 / -1;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  grid-template-columns: repeat(8, minmax(0, 1fr));
   gap: 16px;
 }
 .sk-card {

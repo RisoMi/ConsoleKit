@@ -29,26 +29,26 @@ async function windowAction(action: 'minimize' | 'toggleMaximize' | 'close') {
 <template>
   <!-- macOS：交通灯左，搜索右，整体 overlay 于 44px 顶栏 -->
   <header v-if="isMac" class="chrome mac" :style="{ height: `${chromeHeight}px` }" data-tauri-drag-region>
-    <div class="lights">
+    <div class="lights" data-tauri-drag-region>
       <button class="light red" type="button" @click="windowAction('close')" />
       <button class="light yellow" type="button" @click="windowAction('minimize')" />
       <button class="light green" type="button" @click="windowAction('toggleMaximize')" />
     </div>
-    <div class="spacer" />
-    <div class="search" data-tauri-drag-region="false" role="button" @click="paletteState.open = true">
-      <span class="placeholder">{{ searchPlaceholder }}</span>
-      <span class="hotkey">{{ searchHotkey }}</span>
+    <div class="spacer" data-tauri-drag-region />
+    <div class="search" role="button" @click="paletteState.open = true">
+      <span class="placeholder" data-tauri-drag-region>{{ searchPlaceholder }}</span>
+      <span class="hotkey" data-tauri-drag-region>{{ searchHotkey }}</span>
     </div>
   </header>
 
   <!-- Windows：左 ☰ + 应用名，中搜索，右三键（46×40 命中区） -->
   <header v-else class="chrome win" :style="{ height: `${chromeHeight}px` }" data-tauri-drag-region>
     <button class="menu-btn" type="button">☰</button>
-    <span class="app-name">ConsoleKit</span>
-    <div class="spacer" />
+    <span class="app-name" data-tauri-drag-region>ConsoleKit</span>
+    <div class="spacer" data-tauri-drag-region />
     <div class="search win-search" role="button" @click="paletteState.open = true">
-      <span class="placeholder">{{ searchPlaceholder }}</span>
-      <span class="hotkey">{{ searchHotkey }}</span>
+      <span class="placeholder" data-tauri-drag-region>{{ searchPlaceholder }}</span>
+      <span class="hotkey" data-tauri-drag-region>{{ searchHotkey }}</span>
     </div>
     <div class="win-controls">
       <button class="win-btn" type="button" @click="windowAction('minimize')">─</button>
