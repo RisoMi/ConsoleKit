@@ -441,20 +441,22 @@ function onAssignChange() {
       @back="onBack"
     >
       <template #actions>
-        <template>
-          <button
-            class="btn ghost"
-            type="button"
-            :disabled="store.scanning"
-            @click="store.scan()"
-          >
-            {{ store.scanning ? '扫描中…' : '扫描本机' }}
-          </button>
-          <button class="btn ghost" type="button" @click="newCatPendingApp = null; newCatName = ''; newCatDialog = true">
-            新建分类
-          </button>
-          <button class="btn ghost" type="button" @click="openEditor()">添加应用</button>
-        </template>
+        <button
+          class="btn ghost"
+          type="button"
+          :disabled="store.scanning"
+          @click="store.scan()"
+        >
+          {{ store.scanning ? '扫描中…' : '扫描本机' }}
+        </button>
+        <button
+          class="btn ghost"
+          type="button"
+          @click="newCatPendingApp = null; newCatName = ''; newCatDialog = true"
+        >
+          新建分类
+        </button>
+        <button class="btn ghost" type="button" @click="openEditor()">添加应用</button>
       </template>
     </PageHeader>
 
