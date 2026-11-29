@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/ck-kernel",
+    "crates/ck-mod-app",
+    "crates/ck-mod-skill",
+    "crates/ck-mod-command",
+    "apps/desktop/src-tauri",
+]
+
+[workspace.dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+parking_lot = "0.12"
+ck-kernel = { path = "crates/ck-kernel" }

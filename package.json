@@ -1,0 +1,22 @@
+{
+  "name": "consolekit",
+  "private": true,
+  "version": "0.1.0",
+  "packageManager": "pnpm@12.3.4",
+  "scripts": {
+    "dev": "pnpm --filter @ck/desktop dev",
+    "build": "pnpm --filter @ck/desktop build",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "lint": "eslint packages apps --ext .ts",
+    "test": "cargo test --workspace"
+  },
+  "devDependencies": {
+    "eslint": "^9.18.0",
+    "typescript-eslint": "^8.20.0"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  }
+}

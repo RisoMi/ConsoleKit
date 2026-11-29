@@ -1,0 +1,238 @@
+/**
+ * 命令域状态切片（Pinia）。
+ * 运行状态全部由事件流驱动（command.run.* / command.chain.*），不轮询。
+ */
+import { defineStore } from 'pinia'
+import { ipc, isTauri, listenTopic } from '@ck/kernel'
+
+export interface CommandRow {
+  id: number
+  name: string
+  body: string
+  category: string | null
+  workdir: string | null
+  dependsOn: number | null
+}
+
+export interface RunRow {
+  id: number
+  itemId: number
+  name: string
+  exitCode: number | null
+  startedAt: number | null
+  finishedAt: number | null
+}
+
+export interface ChainProgress {
+  chainRun: number
+  done: number
+  total: number
+  currentName: string
+  running: boolean
+  aborted?: boolean
+}
+
+interface ListPayload {
+  items: CommandRow[]
+  runs: RunRow[]
+}
+
+interface RunPayload {
+  runId: number
+  itemId: number
+}
+
+interface OutputPayload {
+  runId: number
+  stream: 'out' | 'err' | 'pty'
+  line: string
+}
+
+interface FinishedPayload extends RunPayload {
+  exitCode: number | null
+}
+
+/** ANSI 转义序列清洗（PTY 原始输出的最小处理；完整 xterm 渲染留给后续里程碑） */
+export function stripAnsi(line: string): string {
+  return line
+    .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+    .replace(/\x1b\][^\x07]*(\x07|\x1b\\)/g, '')
+    .replace(/\x1b[()][012AB]/g, '')
+}
+
+let subscribed = false
+
+export const useCommandStore = defineStore('command', {
+  state: () => ({
+    items: [] as CommandRow[],
+    runs: [] as RunRow[],
+    /** runId → 输出行（事件流累积，PTY 行已清洗 ANSI） */
+    outputs: {} as Record<number, string[]>,
+    /** itemId → 运行中 runId */
+    running: {} as Record<number, number>,
+    /** 批量执行选择集 + 链进度（C-01 底部操作条） */
+    batch: {
+      selected: [] as number[],
+      chain: null as ChainProgress | null,
+    },
+    loading: false,
+  }),
+
+  getters: {
+    runningList(state): Array<{ itemId: number; runId: number }> {
+      return Object.entries(state.running).map(([itemId, runId]) => ({
+        itemId: Number(itemId),
+        runId,
+      }))
+    },
+    todayFailures(state): number {
+      const today = new Date().setHours(0, 0, 0, 0)
+      return state.runs.filter(
+        (r) =>
+          r.exitCode !== null &&
+          r.exitCode !== 0 &&
+          r.finishedAt !== null &&
+          r.finishedAt * 1000 >= today
+      ).length
+    },
+    lastRunOf(state) {
+      return (itemId: number): RunRow | undefined =>
+        state.runs.find((r) => r.itemId === itemId)
+    },
+    isRunning(state) {
+      return (itemId: number): boolean => itemId in state.running
+    },
+  },
+
+  actions: {
+    /** 页面 onMounted 调用；幂等 */
+    async init() {
+      if (!subscribed && isTauri()) {
+        subscribed = true
+        void this.subscribeEvents()
+      }
+      await this.load()
+    },
+
+    async load() {
+      this.loading = true
+      try {
+        const data = await ipc<ListPayload>('command', 'list')
+        this.items = data.items
+        this.runs = data.runs
+      } catch {
+        // 非 tauri 运行时静默（空态由 F-04 承接）
+      } finally {
+        this.loading = false
+      }
+    },
+
+    async upsert(payload: {
+      id?: number
+      name: string
+      body: string
+      category?: string
+      workdir?: string
+      dependsOn?: number
+    }) {
+      await ipc('command', 'upsert', payload as unknown as Record<string, unknown>)
+      await this.load()
+    },
+
+    async remove(id: number) {
+      await ipc('command', 'delete', { id })
+      await this.load()
+    },
+
+    /** 无参数命令由列表行直接跑（brief C-01）；pty=true 开伪终端会话（R-02） */
+    async run(item: CommandRow, params?: Record<string, string>, pty = false) {
+      const r = await ipc<{ runId: number }>('command', 'run', {
+        id: item.id,
+        params: params ?? {},
+        pty,
+      })
+      this.running[item.id] = r.runId
+      this.outputs[r.runId] = []
+      return r.runId
+    },
+
+    async batchRun(failFast: boolean) {
+      const ids = [...this.batch.selected]
+      if (ids.length === 0) return
+      await ipc('command', 'batch', { ids, failFast })
+    },
+
+    toggleSelect(id: number) {
+      const i = this.batch.selected.indexOf(id)
+      if (i >= 0) this.batch.selected.splice(i, 1)
+      else this.batch.selected.push(id)
+    },
+
+    async stopRun(runId: number) {
+      await ipc('command', 'stop', { runId })
+    },
+
+    async stop(itemId: number) {
+      const runId = this.running[itemId]
+      if (runId == null) return
+      await this.stopRun(runId)
+    },
+
+    async ptyInput(runId: number, data: string) {
+      await ipc('command', 'pty_input', { runId, data })
+    },
+
+    async ptyResize(runId: number, rows: number, cols: number) {
+      await ipc('command', 'pty_resize', { runId, rows, cols })
+    },
+
+    /** 解析 body 里的 ${var} 占位 → C-02 参数行 */
+    paramsOf(item: CommandRow): string[] {
+      const found = new Set<string>()
+      for (const m of item.body.matchAll(/\$\{(\w+)\}/g)) found.add(m[1])
+      return [...found]
+    },
+
+    /** C-02 预览：将要运行的完整命令（brief：写盘前让用户看清真实命令） */
+    preview(item: CommandRow, params: Record<string, string>): string {
+      let out = item.body
+      for (const [k, v] of Object.entries(params)) {
+        out = out.replaceAll(`\${${k}}`, v)
+      }
+      return out
+    },
+
+    async subscribeEvents() {
+      await listenTopic<RunPayload>('command.run.started', (p) => {
+        this.running[p.itemId] = p.runId
+        this.outputs[p.runId] = this.outputs[p.runId] ?? []
+      })
+      await listenTopic<OutputPayload>('command.run.output', (p) => {
+        const lines = (this.outputs[p.runId] ??= [])
+        lines.push(p.stream === 'pty' ? stripAnsi(p.line) : p.line)
+        if (lines.length > 2000) lines.splice(0, lines.length - 2000)
+      })
+      await listenTopic<FinishedPayload>('command.run.finished', (p) => {
+        delete this.running[p.itemId]
+        const lines = (this.outputs[p.runId] ??= [])
+        lines.push(p.exitCode === 0 ? '[退出 0]' : `[退出 ${p.exitCode}]`)
+        void this.load()
+      })
+      await listenTopic<Omit<ChainProgress, 'running'>>('command.chain.progress', (p) => {
+        this.batch.chain = { ...p, running: true }
+      })
+      await listenTopic<{ chainRun: number; aborted: boolean }>('command.chain.finished', (p) => {
+        this.batch.chain = {
+          chainRun: p.chainRun,
+          done: this.batch.chain?.total ?? 0,
+          total: this.batch.chain?.total ?? 0,
+          currentName: this.batch.chain?.currentName ?? '',
+          running: false,
+          aborted: p.aborted,
+        }
+        this.batch.selected = []
+        void this.load()
+      })
+    },
+  },
+})

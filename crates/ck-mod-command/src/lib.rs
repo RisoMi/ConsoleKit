@@ -1,0 +1,900 @@
+//! 命令域后端（M1.5）：管道 + PTY 双模式运行、拓扑排序批量执行。
+//! 运行期事件全部走 EventBus（R7）：`command.run.*`、`command.chain.*`。
+//! 前端要听的任何状态变化都必须能从事件流推出来——不存在跨域轮询接口。
+
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
+use serde::Serialize;
+
+use ck_kernel::{CommandEntry, DomainId, DomainModule, DomainStats, EventBus, KernelDb, KernelError};
+
+// ---------------- 运行句柄表（模块私有；R7——别的域永远拿不到进程） ----------------
+
+struct PtyEntry {
+    master: Box<dyn MasterPty + Send>,
+    /// 杀进程专用句柄（wait 线程持有 child 本体，kill 走这里）
+    killer: Box<dyn portable_pty::ChildKiller + Send + Sync>,
+    writer: Box<dyn Write + Send>,
+}
+
+#[derive(Default)]
+struct RunRegistry {
+    pipe: Mutex<HashMap<u64, Arc<Mutex<Child>>>>,
+    pty: Mutex<HashMap<u64, Arc<Mutex<PtyEntry>>>>,
+}
+
+impl RunRegistry {
+    fn insert_pipe(&self, run_id: u64, child: Arc<Mutex<Child>>) {
+        self.pipe.lock().unwrap().insert(run_id, child);
+    }
+    fn insert_pty(&self, run_id: u64, entry: PtyEntry) {
+        self.pty.lock().unwrap().insert(run_id, Arc::new(Mutex::new(entry)));
+    }
+    fn remove(&self, run_id: u64) {
+        self.pipe.lock().unwrap().remove(&run_id);
+        self.pty.lock().unwrap().remove(&run_id);
+    }
+    fn kill(&self, run_id: u64) -> bool {
+        if let Some(entry) = self.pty.lock().unwrap().remove(&run_id) {
+            let _ = entry.lock().unwrap().killer.kill();
+            return true;
+        }
+        if let Some(child) = self.pipe.lock().unwrap().remove(&run_id) {
+            let _ = child.lock().unwrap().kill();
+            return true;
+        }
+        false
+    }
+}
+
+// ---------------- 数据模型 ----------------
+
+#[derive(Debug, Serialize)]
+struct CommandRow {
+    id: i64,
+    name: String,
+    body: String,
+    category: Option<String>,
+    workdir: Option<String>,
+    depends_on: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+struct RunRow {
+    id: i64,
+    item_id: i64,
+    name: String,
+    exit_code: Option<i64>,
+    started_at: Option<i64>,
+    finished_at: Option<i64>,
+}
+
+pub struct CommandModule {
+    handle: CommandHandle,
+}
+
+fn now_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// 参数替换：`${key}` → value（C-02 参数表单的执行端语义）
+fn substitute(body: &str, params: &serde_json::Value) -> String {
+    let mut out = body.to_string();
+    if let Some(map) = params.as_object() {
+        for (k, v) in map {
+            let placeholder = format!("${{{k}}}");
+            let value = match v {
+                serde_json::Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            out = out.replace(&placeholder, &value);
+        }
+    }
+    out
+}
+
+fn str_arg(args: &serde_json::Value, key: &str) -> Result<String, KernelError> {
+    args.get(key)
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .ok_or_else(|| KernelError::Module(format!("missing string arg \"{key}\"")))
+}
+
+fn opt_str(args: &serde_json::Value, key: &str) -> Option<String> {
+    args.get(key).and_then(|v| v.as_str()).map(|s| s.to_string())
+}
+
+fn opt_i64(args: &serde_json::Value, key: &str) -> Option<i64> {
+    args.get(key).and_then(|v| v.as_i64())
+}
+
+fn shell_parts(body: &str) -> (String, Vec<String>) {
+    if cfg!(windows) {
+        ("cmd".into(), vec!["/C".into(), body.to_string()])
+    } else {
+        ("sh".into(), vec!["-c".into(), body.to_string()])
+    }
+}
+
+// ---------------- 核心执行句柄 ----------------
+
+#[derive(Clone)]
+struct CommandHandle {
+    db: Arc<KernelDb>,
+    bus: Arc<EventBus>,
+    runs: Arc<RunRegistry>,
+}
+
+impl CommandHandle {
+    fn list(&self) -> Result<serde_json::Value, KernelError> {
+        let items: Vec<CommandRow> = self.db.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT id, name, body, category, workdir, depends_on FROM cmd_items ORDER BY name")
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok(CommandRow {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        body: row.get(2)?,
+                        category: row.get(3)?,
+                        workdir: row.get(4)?,
+                        depends_on: row.get(5)?,
+                    })
+                })
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| KernelError::Db(e.to_string()))
+        })?;
+        let runs = self.recent_runs(100)?;
+        Ok(serde_json::json!({ "items": items, "runs": runs }))
+    }
+
+    fn recent_runs(&self, limit: i64) -> Result<Vec<RunRow>, KernelError> {
+        self.db.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT r.id, r.item_id, i.name, r.exit_code, r.started_at, r.finished_at
+                     FROM cmd_runs r JOIN cmd_items i ON i.id = r.item_id
+                     ORDER BY r.id DESC LIMIT ?1",
+                )
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            let rows = stmt
+                .query_map([limit], |row| {
+                    Ok(RunRow {
+                        id: row.get(0)?,
+                        item_id: row.get(1)?,
+                        name: row.get(2)?,
+                        exit_code: row.get(3)?,
+                        started_at: row.get(4)?,
+                        finished_at: row.get(5)?,
+                    })
+                })
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| KernelError::Db(e.to_string()))
+        })
+    }
+
+    fn upsert(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let name = str_arg(args, "name")?;
+        let body = str_arg(args, "body")?;
+        let category = opt_str(args, "category");
+        let workdir = opt_str(args, "workdir");
+        let depends_on = opt_i64(args, "dependsOn");
+        let id = opt_i64(args, "id");
+        self.db.with_conn(|conn| match id {
+            Some(id) => {
+                conn.execute(
+                    "UPDATE cmd_items SET name=?1, body=?2, category=?3, workdir=?4, depends_on=?5 WHERE id=?6",
+                    rusqlite::params![name, body, category, workdir, depends_on, id],
+                )
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+                Ok(serde_json::json!({ "id": id }))
+            }
+            None => {
+                conn.execute(
+                    "INSERT INTO cmd_items (name, body, category, workdir, depends_on) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    rusqlite::params![name, body, category, workdir, depends_on],
+                )
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+                Ok(serde_json::json!({ "id": conn.last_insert_rowid() }))
+            }
+        })
+    }
+
+    fn delete(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let id = args
+            .get("id")
+            .and_then(|v| v.as_i64())
+            .ok_or_else(|| KernelError::Module("delete: missing id".into()))?;
+        self.db.with_conn(|conn| {
+            // 依赖本项的命令解除依赖，避免悬空引用
+            conn.execute("UPDATE cmd_items SET depends_on=NULL WHERE depends_on=?1", [id])
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            conn.execute("DELETE FROM cmd_runs WHERE item_id=?1", [id])
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            conn.execute("DELETE FROM cmd_items WHERE id=?1", [id])
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            Ok(serde_json::json!({ "deleted": id }))
+        })
+    }
+
+    fn fetch_item(&self, id: i64) -> Result<(String, String, String), KernelError> {
+        self.db.with_conn(|conn| {
+            conn.query_row(
+                "SELECT name, body, COALESCE(workdir, '') FROM cmd_items WHERE id=?1",
+                [id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .map_err(|e| KernelError::Db(e.to_string()))
+        })
+    }
+
+    fn start_run(&self, item_id: i64) -> Result<i64, KernelError> {
+        let started = now_millis();
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO cmd_runs (item_id, exit_code, started_at) VALUES (?1, NULL, ?2)",
+                rusqlite::params![item_id, started],
+            )
+            .map_err(|e| KernelError::Db(e.to_string()))?;
+            Ok(conn.last_insert_rowid())
+        })
+    }
+
+    /// 单次执行：spawn → 事件流 → 落库 → finished 事件。pty=true 走伪终端（ConPTY / Unix PTY）。
+    fn execute(
+        &self,
+        run_id: i64,
+        item_id: i64,
+        params: &serde_json::Value,
+        pty: bool,
+    ) -> Result<Option<i64>, KernelError> {
+        let (name, body, workdir) = self.fetch_item(item_id)?;
+        let body = substitute(&body, params);
+        let (prog, prog_args) = shell_parts(&body);
+
+        if pty {
+            let pty_system = native_pty_system();
+            let pair = pty_system
+                .openpty(PtySize { rows: 24, cols: 100, pixel_width: 0, pixel_height: 0 })
+                .map_err(|e| KernelError::Module(format!("openpty: {e}")))?;
+            let mut cmd = CommandBuilder::new(&prog);
+            cmd.args(&prog_args);
+            if !workdir.is_empty() {
+                cmd.cwd(&workdir);
+            }
+            for (k, v) in std::env::vars() {
+                cmd.env(k, v);
+            }
+            let mut child = pair
+                .slave
+                .spawn_command(cmd)
+                .map_err(|e| KernelError::Module(format!("spawn pty \"{name}\": {e}")))?;
+            let mut reader = pair
+                .master
+                .try_clone_reader()
+                .map_err(|e| KernelError::Module(format!("pty reader: {e}")))?;
+            let killer = child.clone_killer();
+            let writer = pair
+                .master
+                .take_writer()
+                .map_err(|e| KernelError::Module(format!("pty writer: {e}")))?;
+            self.runs.insert_pty(
+                run_id as u64,
+                PtyEntry { master: pair.master, killer, writer },
+            );
+            drop(pair.slave);
+
+            self.bus.publish(
+                "command.run.started",
+                &serde_json::json!({ "runId": run_id, "itemId": item_id, "name": name, "mode": "pty" }),
+            );
+
+            // 输出泵：PTY 字节流 → 逐行事件
+            let (bus2, rid) = (self.bus.clone(), run_id);
+            std::thread::spawn(move || {
+                let mut buf: Vec<u8> = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    match reader.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            buf.extend_from_slice(&chunk[..n]);
+                            while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+                                let mut line: Vec<u8> = buf.drain(..=pos).collect();
+                                line.pop(); // \n
+                                if line.last() == Some(&b'\r') {
+                                    line.pop();
+                                }
+                                let text = String::from_utf8_lossy(&line).to_string();
+                                bus2.publish(
+                                    "command.run.output",
+                                    &serde_json::json!({ "runId": rid, "stream": "pty", "line": text }),
+                                );
+                            }
+                        }
+                    }
+                }
+                if !buf.is_empty() {
+                    let text = String::from_utf8_lossy(&buf).to_string();
+                    bus2.publish(
+                        "command.run.output",
+                        &serde_json::json!({ "runId": rid, "stream": "pty", "line": text }),
+                    );
+                }
+            });
+
+            let status = child.wait().map_err(|e| KernelError::Module(format!("pty wait: {e}")))?;
+            let code: Option<i64> = Some(i64::from(status.exit_code()));
+            self.finish_run(run_id, item_id, code);
+            Ok(code)
+        } else {
+            let mut command = Command::new(&prog);
+            command
+                .args(&prog_args)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            if !workdir.is_empty() {
+                command.current_dir(&workdir);
+            }
+            let mut child = command
+                .spawn()
+                .map_err(|e| KernelError::Module(format!("spawn \"{name}\": {e}")))?;
+            let stdout = child.stdout.take();
+            let stderr = child.stderr.take();
+            let child = Arc::new(Mutex::new(child));
+            self.runs.insert_pipe(run_id as u64, child.clone());
+
+            self.bus.publish(
+                "command.run.started",
+                &serde_json::json!({ "runId": run_id, "itemId": item_id, "name": name, "mode": "pipe" }),
+            );
+
+            if let Some(out) = stdout {
+                let (bus2, rid) = (self.bus.clone(), run_id);
+                std::thread::spawn(move || {
+                    for line in BufReader::new(out).lines().map_while(Result::ok) {
+                        bus2.publish(
+                            "command.run.output",
+                            &serde_json::json!({ "runId": rid, "stream": "out", "line": line }),
+                        );
+                    }
+                });
+            }
+            if let Some(err) = stderr {
+                let (bus2, rid) = (self.bus.clone(), run_id);
+                std::thread::spawn(move || {
+                    for line in BufReader::new(err).lines().map_while(Result::ok) {
+                        bus2.publish(
+                            "command.run.output",
+                            &serde_json::json!({ "runId": rid, "stream": "err", "line": line }),
+                        );
+                    }
+                });
+            }
+
+            let exit = child.lock().unwrap().wait();
+            let code: Option<i64> = exit.ok().and_then(|s| s.code()).map(i64::from);
+            self.finish_run(run_id, item_id, code);
+            Ok(code)
+        }
+    }
+
+    fn finish_run(&self, run_id: i64, item_id: i64, code: Option<i64>) {
+        let finished = now_millis();
+        let _ = self.db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE cmd_runs SET exit_code=?1, finished_at=?2 WHERE id=?3",
+                rusqlite::params![code, finished, run_id],
+            )
+            .map_err(|e| KernelError::Db(e.to_string()))
+        });
+        self.runs.remove(run_id as u64);
+        self.bus.publish(
+            "command.run.finished",
+            &serde_json::json!({
+                "runId": run_id,
+                "itemId": item_id,
+                "exitCode": code,
+            }),
+        );
+    }
+
+    /// 拓扑排序（brief C-01：依赖拓扑排序启动）。自动并入传递依赖；成环 → 明确报错。
+    fn topo_order(&self, selected: &[i64]) -> Result<Vec<i64>, KernelError> {
+        let deps: HashMap<i64, Option<i64>> = self.db.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT id, depends_on FROM cmd_items")
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            let rows = stmt
+                .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?)))
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            rows.collect::<Result<HashMap<_, _>, _>>()
+                .map_err(|e| KernelError::Db(e.to_string()))
+        })?;
+
+        let mut set: HashSet<i64> = HashSet::new();
+        let mut stack: Vec<i64> = selected.to_vec();
+        while let Some(id) = stack.pop() {
+            if !set.insert(id) {
+                continue;
+            }
+            if let Some(dep) = deps.get(&id).copied().flatten() {
+                stack.push(dep);
+            }
+        }
+
+        // Kahn：边 dep -> item（仅限集合内）
+        let mut indegree: HashMap<i64, usize> = set.iter().map(|&i| (i, 0)).collect();
+        let mut children: HashMap<i64, Vec<i64>> = HashMap::new();
+        for &id in &set {
+            if let Some(dep) = deps.get(&id).copied().flatten() {
+                if set.contains(&dep) {
+                    *indegree.get_mut(&id).unwrap() += 1;
+                    children.entry(dep).or_default().push(id);
+                }
+            }
+        }
+        let mut queue: Vec<i64> = set.iter().copied().filter(|i| indegree[i] == 0).collect();
+        queue.sort_unstable();
+        let mut order = Vec::with_capacity(set.len());
+        while let Some(id) = queue.pop() {
+            order.push(id);
+            if let Some(kids) = children.get(&id) {
+                for &kid in kids {
+                    let d = indegree.get_mut(&kid).unwrap();
+                    *d -= 1;
+                    if *d == 0 {
+                        queue.push(kid);
+                    }
+                }
+            }
+            queue.sort_unstable_by(|a, b| b.cmp(a));
+        }
+        if order.len() != set.len() {
+            return Err(KernelError::Module(
+                "依赖成环：批量执行需要无环依赖图（先在编辑里解除依赖）".into(),
+            ));
+        }
+        Ok(order)
+    }
+
+    /// 批量执行：拓扑序逐个跑（依赖先行）；failFast 时首个非零退出即中止。
+    fn batch(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let ids: Vec<i64> = args
+            .get("ids")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
+            .ok_or_else(|| KernelError::Module("batch: missing ids".into()))?;
+        let fail_fast = args.get("failFast").and_then(|v| v.as_bool()).unwrap_or(true);
+        if ids.is_empty() {
+            return Ok(serde_json::json!({ "order": [], "chainRun": null }));
+        }
+        let order = self.topo_order(&ids)?;
+        let chain_run = self.next_chain_seq();
+
+        let (bus2, handle, order2, ff) = (self.bus.clone(), self.clone(), order.clone(), fail_fast);
+        std::thread::spawn(move || {
+            let total = order2.len();
+            let mut aborted = false;
+            for (idx, &id) in order2.iter().enumerate() {
+                let name = handle.fetch_item(id).map(|(n, _, _)| n).unwrap_or_default();
+                bus2.publish(
+                    "command.chain.progress",
+                    &serde_json::json!({
+                        "chainRun": chain_run,
+                        "done": idx,
+                        "total": total,
+                        "currentName": name,
+                    }),
+                );
+                let run_id = match handle.start_run(id) {
+                    Ok(r) => r,
+                    Err(_) => {
+                        aborted = true;
+                        break;
+                    }
+                };
+                match handle.execute(run_id, id, &serde_json::json!({}), false) {
+                    Ok(Some(code)) if code != 0 && ff => {
+                        aborted = true;
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(_) => {
+                        if ff {
+                            aborted = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            bus2.publish(
+                "command.chain.finished",
+                &serde_json::json!({ "chainRun": chain_run, "aborted": aborted }),
+            );
+        });
+
+        Ok(serde_json::json!({ "order": order, "chainRun": chain_run }))
+    }
+
+    fn next_chain_seq(&self) -> u64 {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        SEQ.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    fn run(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let id = args
+            .get("id")
+            .and_then(|v| v.as_i64())
+            .ok_or_else(|| KernelError::Module("run: missing id".into()))?;
+        let params = args.get("params").cloned().unwrap_or(serde_json::json!({}));
+        let pty = args.get("pty").and_then(|v| v.as_bool()).unwrap_or(false);
+
+        let run_id = self.start_run(id)?;
+        let handle = self.clone();
+        std::thread::spawn(move || {
+            let _ = handle.execute(run_id, id, &params, pty);
+        });
+        Ok(serde_json::json!({ "runId": run_id }))
+    }
+}
+
+fn wrap(
+    name: &str,
+    f: impl Fn(serde_json::Value) -> Result<serde_json::Value, KernelError> + Send + Sync + 'static,
+) -> CommandEntry {
+    CommandEntry {
+        name: name.to_string(),
+        handler: Arc::new(f),
+    }
+}
+
+const MIGRATIONS: &[(i64, &str)] = &[
+    (
+        1,
+        "CREATE TABLE IF NOT EXISTS cmd_items (
+            id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            body TEXT NOT NULL,
+            category TEXT,
+            workdir TEXT,
+            disabled INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS cmd_chains (
+            id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            mode TEXT NOT NULL DEFAULT 'and'
+        );
+        CREATE TABLE IF NOT EXISTS cmd_runs (
+            id INTEGER PRIMARY KEY,
+            item_id INTEGER NOT NULL REFERENCES cmd_items(id),
+            exit_code INTEGER,
+            started_at INTEGER,
+            finished_at INTEGER
+        );
+        CREATE TABLE IF NOT EXISTS cmd_env_profiles (
+            id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            vars TEXT NOT NULL DEFAULT '{}'
+        );",
+    ),
+    // v2（M1.5）：依赖列——批量执行拓扑排序的依据
+    (2, "ALTER TABLE cmd_items ADD COLUMN depends_on INTEGER;"),
+];
+
+impl DomainModule for CommandModule {
+    fn id(&self) -> DomainId {
+        DomainId::Command
+    }
+
+    fn migrate(&self, db: &KernelDb) -> Result<(), KernelError> {
+        for (version, sql) in MIGRATIONS {
+            db.migrate("command", *version, sql)?;
+        }
+        Ok(())
+    }
+
+    fn stats(&self, db: &KernelDb) -> Result<DomainStats, KernelError> {
+        let count = db.with_conn(|conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM cmd_items WHERE disabled = 0",
+                [],
+                |row| row.get::<_, u64>(0),
+            )
+            .map_err(|e| KernelError::Db(e.to_string()))
+        })?;
+        Ok(DomainStats { count, status: "idle".into() })
+    }
+
+    /// 裸名命令，Registry 暴露为 "command__*"（R4）
+    fn commands(&self) -> Vec<CommandEntry> {
+        vec![
+            wrap("list", {
+                let m = self.handle.clone();
+                move |_| m.list()
+            }),
+            wrap("upsert", {
+                let m = self.handle.clone();
+                move |args| m.upsert(&args)
+            }),
+            wrap("delete", {
+                let m = self.handle.clone();
+                move |args| m.delete(&args)
+            }),
+            wrap("run", {
+                let m = self.handle.clone();
+                move |args| m.run(&args)
+            }),
+            wrap("batch", {
+                let m = self.handle.clone();
+                move |args| m.batch(&args)
+            }),
+            wrap("stop", {
+                let m = self.handle.clone();
+                move |args| {
+                    let run_id = args
+                        .get("runId")
+                        .and_then(|v| v.as_u64())
+                        .ok_or_else(|| KernelError::Module("stop: missing runId".into()))?;
+                    Ok(serde_json::json!({ "stopped": m.runs.kill(run_id) }))
+                }
+            }),
+            wrap("pty_input", {
+                let m = self.handle.clone();
+                move |args| {
+                    let run_id = args
+                        .get("runId")
+                        .and_then(|v| v.as_u64())
+                        .ok_or_else(|| KernelError::Module("pty_input: missing runId".into()))?;
+                    let data = str_arg(&args, "data")?;
+                    let entry = m.runs.pty.lock().unwrap().get(&run_id).cloned();
+                    match entry {
+                        Some(e) => {
+                            {
+                                let mut guard = e.lock().unwrap();
+                                let _ = guard.writer.write_all(data.as_bytes());
+                                let _ = guard.writer.flush();
+                            }
+                            Ok(serde_json::json!({ "written": true }))
+                        }
+                        None => Ok(serde_json::json!({ "written": false })),
+                    }
+                }
+            }),
+            wrap("pty_resize", {
+                let m = self.handle.clone();
+                move |args| {
+                    let run_id = args
+                        .get("runId")
+                        .and_then(|v| v.as_u64())
+                        .ok_or_else(|| KernelError::Module("pty_resize: missing runId".into()))?;
+                    let rows = args.get("rows").and_then(|v| v.as_u64()).unwrap_or(24);
+                    let cols = args.get("cols").and_then(|v| v.as_u64()).unwrap_or(100);
+                    let entry = m.runs.pty.lock().unwrap().get(&run_id).cloned();
+                    if let Some(e) = entry {
+                        let _ = e.lock().unwrap().master.resize(PtySize {
+                            rows: rows.min(u16::MAX as u64) as u16,
+                            cols: cols.min(u16::MAX as u64) as u16,
+                            pixel_width: 0,
+                            pixel_height: 0,
+                        });
+                    }
+                    Ok(serde_json::json!({ "resized": true }))
+                }
+            }),
+        ]
+    }
+}
+
+impl CommandModule {
+    pub fn new(db: Arc<KernelDb>, bus: Arc<EventBus>) -> Self {
+        Self {
+            handle: CommandHandle {
+                db,
+                bus,
+                runs: Arc::new(RunRegistry::default()),
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ck_kernel::ModuleRegistry;
+    use std::sync::mpsc;
+
+    fn setup() -> (Arc<KernelDb>, Arc<EventBus>, ModuleRegistry) {
+        let db = Arc::new(KernelDb::open_in_memory().unwrap());
+        let bus = Arc::new(EventBus::new());
+        let mut registry = ModuleRegistry::new();
+        registry.register(Arc::new(CommandModule::new(db.clone(), bus.clone())));
+        registry.migrate_all(&db).unwrap();
+        (db, bus, registry)
+    }
+
+    fn create(
+        registry: &ModuleRegistry,
+        db: &Arc<KernelDb>,
+        name: &str,
+        depends_on: Option<i64>,
+    ) -> i64 {
+        let created = registry
+            .call(
+                db,
+                DomainId::Command,
+                "upsert",
+                serde_json::json!({
+                    "name": name,
+                    "body": format!("echo {name}"),
+                    "dependsOn": depends_on,
+                }),
+            )
+            .unwrap();
+        created["id"].as_i64().unwrap()
+    }
+
+    #[test]
+    fn crud_flow() {
+        let (db, _bus, registry) = setup();
+        let created = registry
+            .call(
+                &db,
+                DomainId::Command,
+                "upsert",
+                serde_json::json!({ "name": "echo hi", "body": "echo hi", "category": "脚本" }),
+            )
+            .unwrap();
+        let id = created["id"].as_i64().unwrap();
+
+        let list = registry.call(&db, DomainId::Command, "list", serde_json::json!({})).unwrap();
+        assert_eq!(list["items"].as_array().unwrap().len(), 1);
+
+        registry
+            .call(&db, DomainId::Command, "delete", serde_json::json!({ "id": id }))
+            .unwrap();
+        let list = registry.call(&db, DomainId::Command, "list", serde_json::json!({})).unwrap();
+        assert_eq!(list["items"].as_array().unwrap().len(), 0);
+    }
+
+    /// R4：拿不到不存在的命令，别的域也触达不到本域命令
+    #[test]
+    fn namespace_is_enforced() {
+        let (db, _bus, registry) = setup();
+        let missing = registry.call(&db, DomainId::Command, "nonexistent", serde_json::json!({}));
+        assert!(matches!(missing, Err(KernelError::Module(_))));
+        let no_domain = registry.call(&db, DomainId::App, "list", serde_json::json!({}));
+        assert!(no_domain.is_err());
+    }
+
+    /// 参数替换语义（C-02 的执行端）
+    #[test]
+    fn substitute_params() {
+        assert_eq!(
+            substitute("echo ${a}-${b}", &serde_json::json!({ "a": "x", "b": "y" })),
+            "echo x-y"
+        );
+        assert_eq!(substitute("echo ${a}", &serde_json::json!({})), "echo ${a}");
+    }
+
+    /// 管道模式运行 + finished 事件 + 落库
+    #[test]
+    fn run_echo_publishes_events() {
+        let (db, bus, registry) = setup();
+        let (tx, rx) = mpsc::channel::<String>();
+        bus.subscribe_all(Box::new(move |topic, _payload| {
+            tx.send(topic.to_string()).unwrap();
+        }));
+
+        let id = create(&registry, &db, "echo", None);
+        let r = registry
+            .call(&db, DomainId::Command, "run", serde_json::json!({ "id": id }))
+            .unwrap();
+        assert!(r["runId"].as_i64().unwrap() > 0);
+
+        let (mut started, mut finished, mut output) = (false, false, false);
+        for _ in 0..300 {
+            if let Ok(topic) = rx.recv_timeout(std::time::Duration::from_millis(10)) {
+                match topic.as_str() {
+                    "command.run.started" => started = true,
+                    "command.run.output" => output = true,
+                    "command.run.finished" => finished = true,
+                    _ => {}
+                }
+            }
+            if started && finished && output {
+                break;
+            }
+        }
+        assert!(started && finished && output, "run event flow incomplete");
+
+        let list = registry.call(&db, DomainId::Command, "list", serde_json::json!({})).unwrap();
+        let runs = list["runs"].as_array().unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0]["exit_code"].as_i64(), Some(0));
+        assert_eq!(runs[0]["name"], "echo");
+    }
+
+    /// M1.5 批量执行：传递依赖自动并入 + 拓扑序（依赖先行）
+    #[test]
+    fn batch_runs_in_topo_order() {
+        let (db, bus, registry) = setup();
+        let (tx, rx) = mpsc::channel::<serde_json::Value>();
+        bus.subscribe_all(Box::new(move |topic, payload| {
+            if topic == "command.run.finished" {
+                tx.send(payload.clone()).unwrap();
+            }
+        }));
+
+        let a = create(&registry, &db, "step-a", None);
+        let b = create(&registry, &db, "step-b", Some(a)); // b 依赖 a
+        let c = create(&registry, &db, "step-c", Some(b)); // c 依赖 b
+
+        let r = registry
+            .call(
+                &db,
+                DomainId::Command,
+                "batch",
+                serde_json::json!({ "ids": [c], "failFast": true }),
+            )
+            .unwrap();
+        assert_eq!(r["order"].as_array().unwrap().len(), 3, "transitive deps merged");
+
+        let mut finished_count = 0;
+        for _ in 0..600 {
+            if let Ok(p) = rx.recv_timeout(std::time::Duration::from_millis(10)) {
+                if p.get("exitCode").is_some() {
+                    finished_count += 1;
+                }
+            }
+            if finished_count == 3 {
+                break;
+            }
+        }
+        assert_eq!(finished_count, 3, "all chain steps must finish");
+
+        let list = registry.call(&db, DomainId::Command, "list", serde_json::json!({})).unwrap();
+        let runs = list["runs"].as_array().unwrap();
+        assert_eq!(runs.len(), 3);
+        // run id 递增即执行顺序：a → b → c
+        let names: Vec<&str> = runs.iter().rev().map(|r| r["name"].as_str().unwrap()).collect();
+        assert_eq!(names, vec!["step-a", "step-b", "step-c"]);
+    }
+
+    /// M1.5 成环 → 明确报错，不启动
+    #[test]
+    fn cycle_is_rejected() {
+        let (db, _bus, registry) = setup();
+        let x = create(&registry, &db, "x", None);
+        let y = create(&registry, &db, "y", Some(x));
+        registry
+            .call(
+                &db,
+                DomainId::Command,
+                "upsert",
+                serde_json::json!({ "id": x, "name": "x", "body": "echo x", "dependsOn": y }),
+            )
+            .unwrap();
+        let r = registry.call(&db, DomainId::Command, "batch", serde_json::json!({ "ids": [x, y] }));
+        assert!(r.is_err(), "cycle must be rejected");
+    }
+}

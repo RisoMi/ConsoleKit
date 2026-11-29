@@ -1,0 +1,34 @@
+/**
+ * 壳级命令通道（G-01 设置 / 数据目录）：不走 domain_call，
+ * 是 shell 自有的四个 tauri 命令；模块不得使用（R2 边界的壳侧对应物）。
+ */
+import { invoke } from '@tauri-apps/api/core'
+import { isTauri } from './ipc'
+
+export interface ShellInfo {
+  dataDir: string
+  version: string
+}
+
+async function shellCall<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
+  if (!isTauri()) {
+    throw new Error(`shell call "${cmd}" unavailable outside tauri runtime`)
+  }
+  return invoke<T>(cmd, args)
+}
+
+export function configGet<T = unknown>(key: string): Promise<T | null> {
+  return shellCall<T | null>('shell_config_get', { key })
+}
+
+export function configSet(key: string, value: unknown): Promise<void> {
+  return shellCall('shell_config_set', { key, value })
+}
+
+export function shellInfo(): Promise<ShellInfo> {
+  return shellCall<ShellInfo>('shell_info')
+}
+
+export function revealPath(path: string): Promise<void> {
+  return shellCall('shell_reveal', { path })
+}

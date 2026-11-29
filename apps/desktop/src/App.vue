@@ -1,0 +1,120 @@
+<script setup lang="ts">
+/**
+ * 壳根组件（M4）：窗口 chrome + 内容区 + 全局浮层（W-02 面板 / G-02 帮助）+ 全局热键。
+ * brief §3：顶栏只承载窗口 chrome 与 ⌘K；accent 由设置切片应用到 CSS 变量。
+ */
+import { onBeforeUnmount, onMounted } from 'vue'
+import { useRouter } from 'vue-router'
+import WindowChrome from './shell/WindowChrome.vue'
+import PalettePanel from './shell/PalettePanel.vue'
+import HelpOverlay from './shell/HelpOverlay.vue'
+import { paletteState } from './shell/paletteState'
+import { useSettingsStore } from './shell/settings'
+
+const router = useRouter()
+const settings = useSettingsStore()
+
+function onKey(e: KeyboardEvent) {
+  const el = e.target as HTMLElement | null
+  const typing = el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)
+
+  // ⌘/Ctrl+K：命令面板（输入框内也允许）
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault()
+    paletteState.open = !paletteState.open
+    return
+  }
+  // Ctrl+Alt+Space：全局热键（brief：避开 Win 键系统占用）
+  if (e.ctrlKey && e.altKey && e.code === 'Space') {
+    e.preventDefault()
+    paletteState.open = true
+    return
+  }
+  if (typing) return
+  // ⌘/Ctrl+[ 返回工作台（brief W-01 返回路径）
+  if ((e.ctrlKey || e.metaKey) && e.key === '[') {
+    e.preventDefault()
+    void router.push('/')
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onKey)
+  void settings.init()
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKey)
+})
+</script>
+
+<template>
+  <div class="app-root">
+    <WindowChrome />
+    <main class="app-content">
+      <router-view />
+    </main>
+    <PalettePanel />
+    <HelpOverlay />
+  </div>
+</template>
+
+<style>
+* {
+  box-sizing: border-box;
+}
+html,
+body,
+#app {
+  margin: 0;
+  height: 100%;
+}
+body {
+  font-family: var(--ck-font);
+  background: var(--ck-surface);
+  color: var(--ck-on-surface);
+  overflow: hidden;
+  user-select: none;
+}
+.app-root {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+/* 内容区 padding 28 36 32 36，可用宽 1088（brief §3） */
+.app-content {
+  flex: 1;
+  min-height: 0;
+  padding: 28px 36px 32px;
+  overflow: auto;
+}
+.stub-page {
+  padding: 40px 0;
+  color: var(--ck-on-surface-3);
+  font-size: 13px;
+}
+.hub-card {
+  width: 352px;
+  height: 132px;
+  border-radius: var(--ck-radius-xl);
+  background: var(--ck-panel);
+  border: 1px solid var(--ck-line);
+  box-shadow: var(--ck-shadow-e1);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  cursor: pointer;
+}
+.hub-card:hover {
+  box-shadow: var(--ck-shadow-e2);
+}
+.hub-card-title {
+  font-size: 14px;
+  font-weight: 500;
+}
+.hub-card-count {
+  font-size: 22px;
+  color: var(--ck-on-surface-2);
+}
+</style>

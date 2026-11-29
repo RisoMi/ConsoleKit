@@ -1,0 +1,12 @@
+node_modules/
+dist/
+target/
+*.log
+.DS_Store
+# 构建产物 / 便携运行时数据
+dist-portable/
+**/data/
+.pnpm-store/
+
+# 本地杂项
+*.local

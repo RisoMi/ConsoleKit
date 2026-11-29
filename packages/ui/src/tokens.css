@@ -1,0 +1,57 @@
+/**
+ * 设计令牌 —— brief.md §8 直译（方案 §1：唯一样式方案）
+ * [data-theme="dark"] 切换暗色；浮层一律用不透明 panel（AppMgr 的坑）。
+ */
+:root {
+  --ck-surface: #f4f5f8;
+  --ck-panel: #ffffff;
+  --ck-panel-sunken: #eceef2;
+  --ck-on-surface: #22242b;
+  --ck-on-surface-2: #5b5f6b;
+  --ck-on-surface-3: #8a8e9b;
+  --ck-line: rgba(0, 0, 0, 0.08);
+  --ck-line-strong: rgba(0, 0, 0, 0.16);
+  --ck-accent: #4c5bd4;
+  --ck-accent-hover: #3d4bc0;
+  --ck-accent-soft: rgba(76, 91, 212, 0.1);
+  --ck-success: #1f9d62;
+  --ck-warning: #d98324;
+  --ck-danger: #d64545;
+  --ck-danger-soft: rgba(214, 69, 69, 0.1);
+  --ck-track: rgba(0, 0, 0, 0.08);
+
+  --ck-radius-s: 4px;
+  --ck-radius-m: 8px;
+  --ck-radius-l: 12px;
+  --ck-radius-xl: 14px;
+
+  --ck-shadow-e1: 0 1px 2px rgba(16, 18, 28, 0.06);
+  --ck-shadow-e2: 0 4px 12px rgba(16, 18, 28, 0.1);
+  --ck-shadow-e3: 0 12px 32px rgba(16, 18, 28, 0.16);
+
+  --ck-font: -apple-system, 'SF Pro Text', 'PingFang SC', 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
+  --ck-mono: ui-monospace, 'Cascadia Code', 'SF Mono', Consolas, monospace;
+
+  --ck-ease: cubic-bezier(0.2, 0, 0, 1);
+  --ck-dur: 160ms;
+}
+
+[data-theme='dark'] {
+  --ck-surface: #16171c;
+  --ck-panel: #1f2027;
+  --ck-panel-sunken: #262833;
+  --ck-on-surface: #edeef2;
+  --ck-on-surface-2: #a2a7b4;
+  --ck-on-surface-3: #6e7380;
+  --ck-line: rgba(255, 255, 255, 0.1);
+  --ck-line-strong: rgba(255, 255, 255, 0.2);
+  --ck-accent: #7c88f0;
+  --ck-accent-soft: rgba(124, 136, 240, 0.14);
+  --ck-track: rgba(255, 255, 255, 0.12);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --ck-dur: 0ms;
+  }
+}

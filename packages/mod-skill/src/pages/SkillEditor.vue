@@ -1,0 +1,240 @@
+<script setup lang="ts">
+/**
+ * S-03 技能编辑器（全屏）：48 工具条（返回 / 文件名 / 脏标记 / 保存 / 预览切换）+ 左右分栏。
+ * ⌘/Ctrl+S 保存（写盘前自动整目录备份，brief S-02/S-03）；未保存离开二次确认；
+ * Esc 先退预览再退编辑器（brief §7 Esc 栈顺序）。
+ */
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ConfirmDialog } from '@ck/ui'
+import { escStack } from '@ck/kernel'
+import { useSkillStore } from '../store'
+import { renderMarkdown } from '../markdown'
+
+const route = useRoute()
+const router = useRouter()
+const store = useSkillStore()
+
+const fileId = computed(() => String(route.query.id ?? ''))
+const activeFile = ref(String(route.query.file ?? 'SKILL.md'))
+const text = ref('')
+const savedText = ref('')
+const preview = ref(false)
+const confirmLeave = ref(false)
+
+const dirty = computed(() => text.value !== savedText.value)
+const isMd = computed(() => activeFile.value.toLowerCase().endsWith('.md'))
+const previewHtml = computed(() => renderMarkdown(text.value))
+
+onMounted(async () => {
+  await store.init()
+  if (!store.detail || store.detail.id !== fileId.value) {
+    await store.openDetail(fileId.value)
+  }
+  const d = store.detail
+  if (!d) {
+    router.replace('/skill')
+    return
+  }
+  const f = d.files.find((x) => x.name === activeFile.value)
+  text.value = f?.content ?? d.content
+  savedText.value = text.value
+  escStack.push('full-editor', () => {
+    if (preview.value) {
+      preview.value = false
+      return true
+    }
+    confirmLeave.value = dirty.value
+    if (!dirty.value) router.replace('/skill')
+    return true
+  })
+})
+
+onUnmounted(() => {
+  escStack.pop()
+})
+
+async function save() {
+  const d = store.detail
+  if (!d) return
+  const r = await (await import('@ck/kernel')).ipc<{ saved: string }>('skill', 'save_file', {
+    dir: d.dir,
+    name: activeFile.value,
+    content: text.value,
+  })
+  savedText.value = text.value
+  void r
+}
+
+function onKeydown(e: KeyboardEvent) {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+    e.preventDefault()
+    void save()
+  }
+}
+
+async function leaveEditor() {
+  confirmLeave.value = false
+  await store.load()
+  router.replace('/skill')
+}
+</script>
+
+<template>
+  <div class="editor-page" tabindex="0" @keydown="onKeydown">
+    <div class="toolbar">
+      <button
+        class="tb-btn"
+        type="button"
+        @click="dirty ? (confirmLeave = true) : leaveEditor()"
+      >
+        ‹ 返回
+      </button>
+      <span class="filename mono">{{ store.detail?.name ?? '' }} / {{ activeFile }}</span>
+      <span v-if="dirty" class="dirty-tag">未保存</span>
+      <span class="spacer" />
+      <button
+        v-if="isMd"
+        class="tb-btn"
+        :class="{ active: preview }"
+        type="button"
+        @click="preview = !preview"
+      >
+        预览
+      </button>
+      <button class="tb-btn save" :class="{ dim: !dirty }" type="button" @click="save">
+        保存 ⌘S
+      </button>
+    </div>
+
+    <div class="split" :class="{ 'preview-mode': preview }">
+      <textarea
+        v-model="text"
+        class="edit mono"
+        spellcheck="false"
+        placeholder="在此编辑 SKILL.md"
+      />
+      <div v-if="preview" class="preview md-preview" v-html="previewHtml" />
+    </div>
+
+    <ConfirmDialog
+      :open="confirmLeave"
+      :title="`放弃未保存的修改？`"
+      :description="`${activeFile} 有未保存的修改。可以保存后再离开，或放弃修改返回技能库。`"
+      confirm-text="放弃修改"
+      danger
+      @confirm="leaveEditor"
+      @cancel="confirmLeave = false"
+    />
+  </div>
+</template>
+
+<style scoped>
+.editor-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  outline: none;
+}
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 48px;
+  flex: none;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--ck-line);
+}
+.tb-btn {
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--ck-line);
+  border-radius: var(--ck-radius-m);
+  background: var(--ck-panel-sunken);
+  color: var(--ck-on-surface-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+.tb-btn.active {
+  border-color: var(--ck-accent);
+  color: var(--ck-accent);
+}
+.tb-btn.save {
+  background: var(--ck-accent);
+  border-color: transparent;
+  color: #fff;
+  font-weight: 500;
+}
+.tb-btn.save.dim {
+  opacity: 0.55;
+}
+.filename {
+  font-size: 12px;
+  color: var(--ck-on-surface-2);
+}
+.dirty-tag {
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: var(--ck-radius-s);
+  background: #de8b2e22;
+  color: #de8b2e;
+}
+.spacer {
+  flex: 1;
+}
+.split {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 1px;
+  background: var(--ck-line);
+}
+.edit {
+  flex: 1;
+  border: none;
+  outline: none;
+  resize: none;
+  padding: 20px 24px;
+  background: var(--ck-panel);
+  color: var(--ck-on-surface);
+  font-size: 13px;
+  line-height: 22px;
+}
+.preview {
+  flex: 1;
+  overflow: auto;
+  background: var(--ck-panel-sunken);
+}
+.md-preview {
+  padding: 20px 24px;
+  font-size: 13px;
+  line-height: 22px;
+  color: var(--ck-on-surface-2);
+}
+.md-preview :deep(h1),
+.md-preview :deep(h2),
+.md-preview :deep(h3) {
+  color: var(--ck-on-surface);
+  margin: 14px 0 8px;
+}
+.md-preview :deep(pre) {
+  background: #0e1116;
+  color: #c9d1d9;
+  border-radius: var(--ck-radius-m);
+  padding: 12px;
+  font-size: 12px;
+  overflow: auto;
+}
+.md-preview :deep(code) {
+  font-family: var(--ck-mono);
+}
+.md-preview :deep(blockquote) {
+  border-left: 3px solid var(--ck-line-strong);
+  margin: 8px 0;
+  padding: 2px 12px;
+  color: var(--ck-on-surface-3);
+}
+.mono {
+  font-family: var(--ck-mono);
+}
+</style>

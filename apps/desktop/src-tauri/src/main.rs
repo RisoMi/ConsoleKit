@@ -1,0 +1,218 @@
+//! ConsoleKit 桌面壳 —— Rust 侧组合根（方案 §2 / R3）。
+//! 全仓库唯一同时知道三个模块存在的地方；模块以 feature 开关装配，
+//! `--no-default-features` 即"拔掉全部模块"，壳仍应编译并启动（R8）。
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::path::Path;
+use std::sync::Arc;
+
+use ck_kernel::{
+    ConfigStore, DomainId, DomainModule, DomainStats, EventBus, KernelDb, ModuleRegistry,
+    PaletteItem,
+};
+use parking_lot::RwLock;
+use tauri::{Emitter, Manager};
+
+/// 壳的全局状态：kernel 句柄 + 注册表。模块共享的就是这些句柄，互不持有彼此。
+pub struct AppState {
+    pub db: Arc<KernelDb>,
+    pub bus: Arc<EventBus>,
+    pub config: Arc<ConfigStore>,
+    pub registry: Arc<RwLock<ModuleRegistry>>,
+}
+
+/// 组合根：模块在 db/bus 就绪后构造（命令域需要句柄做真实 IO）。
+fn build_registry(db: Arc<KernelDb>, bus: Arc<EventBus>, data_dir: &Path) -> ModuleRegistry {
+    let mut registry = ModuleRegistry::new();
+
+    // ---- 拔掉任一 register，其余域完整可用（测试见 ck-kernel/tests）----
+    #[cfg(feature = "mod-app")]
+    {
+        let icons_dir = data_dir.join("icons");
+        registry.register(Arc::new(ck_mod_app::AppModule::new(
+            db.clone(),
+            bus.clone(),
+            icons_dir,
+        )) as Arc<dyn DomainModule>);
+    }
+    #[cfg(feature = "mod-skill")]
+    {
+        let skill_data = data_dir.join("skill");
+        registry.register(Arc::new(ck_mod_skill::SkillModule::new(
+            db.clone(),
+            bus.clone(),
+            skill_data,
+        )) as Arc<dyn DomainModule>);
+    }
+    #[cfg(feature = "mod-command")]
+    registry.register(Arc::new(ck_mod_command::CommandModule::new(
+        db.clone(),
+        bus.clone(),
+    )) as Arc<dyn DomainModule>);
+
+    registry
+}
+
+/// 统一调度入口（R4）：前端永远调这一个命令，壳按 domain + command 路由到对应模块。
+/// 模块命令不可能被别的命名空间触达——调度作用域被 registry 限定。
+#[tauri::command]
+fn domain_call(
+    state: tauri::State<AppState>,
+    domain: String,
+    command: String,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let id = match domain.as_str() {
+        "app" => DomainId::App,
+        "skill" => DomainId::Skill,
+        "command" => DomainId::Command,
+        other => return Err(format!("unknown domain: {other}")),
+    };
+    let registry = state.registry.read();
+    registry
+        .call(&state.db, id, &command, args)
+        .map_err(|e| format!("{}__{} failed: {e}", domain, command))
+}
+
+#[tauri::command]
+fn domain_stats(state: tauri::State<AppState>, domain: String) -> Result<DomainStats, String> {
+    let registry = state.registry.read();
+    let id = match domain.as_str() {
+        "app" => DomainId::App,
+        "skill" => DomainId::Skill,
+        "command" => DomainId::Command,
+        other => return Err(format!("unknown domain: {other}")),
+    };
+    let found = registry
+        .ids()
+        .into_iter()
+        .zip(registry.stats_all(&state.db))
+        .find(|(i, _)| *i == id)
+        .map(|(_, s)| s.1);
+    found.ok_or_else(|| format!("domain \"{domain}\" not registered"))
+}
+
+#[tauri::command]
+fn domain_palette(
+    state: tauri::State<AppState>,
+    query: String,
+) -> Vec<(String, Vec<PaletteItem>)> {
+    let registry = state.registry.read();
+    registry
+        .palette_all(&query)
+        .into_iter()
+        .map(|(id, items)| (id.as_str().to_string(), items))
+        .collect()
+}
+
+/// 壳级设置读写（G-01：壳拥有自己的配置键空间，R6）
+#[tauri::command]
+fn shell_config_get(
+    state: tauri::State<AppState>,
+    key: String,
+) -> Result<Option<serde_json::Value>, String> {
+    Ok(state.config.get_shell(&key))
+}
+
+#[tauri::command]
+fn shell_config_set(
+    state: tauri::State<AppState>,
+    key: String,
+    value: serde_json::Value,
+) -> Result<(), String> {
+    state
+        .config
+        .set_for_shell(&key, value)
+        .map_err(|e| e.to_string())?;
+    state.config.save().map_err(|e| e.to_string())
+}
+
+/// 数据目录定位（设置页 / 数据与备份）
+#[tauri::command]
+fn shell_info(state: tauri::State<AppState>) -> Result<serde_json::Value, String> {
+    let dir = state
+        .config
+        .path()
+        .parent()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    Ok(serde_json::json!({
+        "dataDir": dir,
+        "version": env!("CARGO_PKG_VERSION"),
+    }))
+}
+
+/// 在资源管理器中打开目录（Windows 优先；跨平台走 explorer/open/xdg-open）
+#[tauri::command]
+fn shell_reveal(path: String) -> Result<(), String> {
+    if cfg!(target_os = "macos") {
+        std::process::Command::new("open").arg(&path).spawn().map_err(|e| e.to_string())?;
+    } else if cfg!(windows) {
+        std::process::Command::new("explorer").arg(&path).spawn().map_err(|e| e.to_string())?;
+    } else {
+        std::process::Command::new("xdg-open").arg(&path).spawn().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn main() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let handle = app.handle().clone();
+
+            // kernel 三件套先于模块存在（模块构造需要句柄）
+            // 便携版语义（Lei 定稿）：数据目录跟随 exe（exe_dir/data），
+            // 整个文件夹拷走 = 设置、索引、备份、回收站全部跟着走。
+            // exe 路径不可得时（理论不发生）才回退系统数据目录。
+            let data_dir = match std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            {
+                Some(exe_dir) => {
+                    let d = exe_dir.join("data");
+                    std::fs::create_dir_all(&d)?;
+                    d
+                }
+                None => handle.path().app_data_dir()?,
+            };
+            std::fs::create_dir_all(&data_dir)?;
+            let db = Arc::new(KernelDb::open(&data_dir.join("consolekit.db"))?);
+            let config = Arc::new(ConfigStore::open(&data_dir.join("config.json"))?);
+            let bus = Arc::new(EventBus::new());
+
+            // 事件桥：Rust 侧一切 EventBus 事件转发给前端（壳是唯一旁听者，R7）
+            let bridge_handle = handle.clone();
+            bus.subscribe_all(Box::new(move |topic, payload| {
+                let _ = bridge_handle.emit(topic, payload);
+            }));
+
+            let registry = Arc::new(RwLock::new(build_registry(
+                db.clone(),
+                bus.clone(),
+                &data_dir,
+            )));
+
+            // 启动期迁移：fail-fast（方案 §3.3）
+            registry.read().migrate_all(&db)?;
+
+            app.manage(AppState {
+                db,
+                bus,
+                config,
+                registry,
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            domain_call,
+            domain_stats,
+            domain_palette,
+            shell_config_get,
+            shell_config_set,
+            shell_info,
+            shell_reveal
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running consolekit");
+}

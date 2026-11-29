@@ -1,0 +1,22 @@
+[package]
+name = "ck-mod-app"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+ck-kernel = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+rusqlite = { workspace = true }
+image = { version = "0.25", default-features = false, features = ["png"] }
+lnk = { version = "0.6", features = ["binwrite", "unstable-save"] }
+base64 = "0.22"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Gdi",
+] }

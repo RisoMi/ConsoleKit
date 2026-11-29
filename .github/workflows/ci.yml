@@ -1,0 +1,43 @@
+name: CI
+
+# R9 硬性三命令：typecheck / clippy / test（cargo 含 Rust 单测，pnpm test 聚合转发）
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  ci:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install frontend deps
+        run: pnpm install --frozen-lockfile
+
+      - name: Frontend typecheck
+        run: pnpm -r typecheck
+
+      - name: Frontend lint
+        run: pnpm lint
+
+      - name: Rust clippy
+        run: cargo clippy --workspace -- -D warnings
+
+      - name: Tests (cargo workspace)
+        run: cargo test --workspace

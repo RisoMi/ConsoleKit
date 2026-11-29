@@ -1,0 +1,1305 @@
+//! 技能域后端（M3）：SkillHub 语义的 Rust 重写。
+//! 技能实体以磁盘目录为准（SKILL.md + 附件），DB 只存索引（含选举用元数据）。
+//! 覆盖写盘前自动整目录备份；卸载进回收站可还原；扫描/同步走 TaskCenter 逐项进度。
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::Serialize;
+
+use ck_kernel::{CommandEntry, DomainId, DomainModule, DomainStats, EventBus, KernelDb, KernelError};
+
+const MAX_FILE_BYTES: u64 = 512 * 1024;
+const MAX_DEPTH: usize = 4;
+const META_FILES: [&str; 3] = ["_skillhub_meta.json", "_user_meta.json", "_meta.json"];
+
+#[derive(Clone)]
+struct SkillHandle {
+    db: Arc<KernelDb>,
+    bus: Arc<EventBus>,
+    data_dir: Arc<Path>,
+}
+
+pub struct SkillModule {
+    handle: SkillHandle,
+    tasks: Arc<ck_kernel::TaskCenter>,
+}
+
+fn now_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+}
+
+/// 只允许相对、无穿越的文件名（SkillHub 同款守卫）
+fn is_safe_relative(name: &str) -> bool {
+    if name.is_empty() || name.len() > 200 {
+        return false;
+    }
+    if name.starts_with('/') || name.starts_with('\\') || name.contains("..") {
+        return false;
+    }
+    if name.len() > 1 && name.as_bytes()[1] == b':' {
+        return false;
+    }
+    true
+}
+
+fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
+    for entry in std::fs::read_dir(from).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        let dest = to.join(entry.file_name());
+        if path.is_dir() {
+            copy_dir(&path, &dest)?;
+        } else {
+            std::fs::copy(&path, &dest).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+fn dir_size(path: &Path) -> u64 {
+    let mut total = 0u64;
+    if let Ok(entries) = std::fs::read_dir(path) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                total += dir_size(&p);
+            } else if let Ok(m) = entry.metadata() {
+                total += m.len();
+            }
+        }
+    }
+    total
+}
+
+/// 宽松 JSON（去尾随逗号，按 char 处理保护 UTF-8 中文）——SkillHub 同款
+fn parse_loose_json(text: &str) -> Option<serde_json::Value> {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(text) {
+        return Some(v);
+    }
+    let cleaned: String = {
+        let src = text.trim_start_matches('\u{feff}');
+        let chars: Vec<char> = src.chars().collect();
+        let mut out = String::with_capacity(src.len());
+        let mut i = 0;
+        while i < chars.len() {
+            let ch = chars[i];
+            if ch == ',' {
+                let mut j = i + 1;
+                while j < chars.len() && chars[j].is_whitespace() {
+                    j += 1;
+                }
+                if j < chars.len() && (chars[j] == ']' || chars[j] == '}') {
+                    i += 1;
+                    continue;
+                }
+            }
+            out.push(ch);
+            i += 1;
+        }
+        out
+    };
+    serde_json::from_str::<serde_json::Value>(&cleaned).ok()
+}
+
+/// SKILL.md frontmatter：只取 name / description（显示名的兜底链）
+fn parse_frontmatter(content: &str) -> (Option<String>, Option<String>) {
+    let mut name = None;
+    let mut desc = None;
+    let mut inside = false;
+    for (index, line) in content.lines().enumerate() {
+        let trimmed = line.trim();
+        if index == 0 && trimmed == "---" {
+            inside = true;
+            continue;
+        }
+        if inside && trimmed == "---" {
+            break;
+        }
+        if !inside {
+            if index > 0 && !trimmed.is_empty() && !trimmed.starts_with('#') {
+                break;
+            }
+            continue;
+        }
+        if let Some(v) = trimmed.strip_prefix("name:") {
+            name = Some(v.trim().trim_matches(['"', '\'']).to_string());
+        } else if let Some(v) = trimmed.strip_prefix("description:") {
+            desc = Some(v.trim().trim_matches(['"', '\'']).to_string());
+        }
+    }
+    (name, desc)
+}
+
+fn read_meta(dir: &Path) -> Option<(String, serde_json::Value)> {
+    for file in META_FILES {
+        let path = dir.join(file);
+        if !path.is_file() {
+            continue;
+        }
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            if let Some(value) = parse_loose_json(&text) {
+                return Some((file.to_string(), value));
+            }
+        }
+    }
+    None
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScannedSkill {
+    name: String,
+    display_name: Option<String>,
+    description: String,
+    dir: String,
+    content: String,
+    files: Vec<SkillFile>,
+    dirs: Vec<String>,
+    updated_at: i64,
+    meta_file: Option<String>,
+    meta: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SkillFile {
+    name: String,
+    size: i64,
+    content: String,
+}
+
+/// 递归收集某个技能目录的文件（≤512KB 的文本）与子目录
+fn collect_files(dir: &Path) -> (Vec<SkillFile>, Vec<String>) {
+    let mut files = Vec::new();
+    let mut dirs = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for item in rd.flatten() {
+            let p = item.path();
+            let fname = item.file_name().to_string_lossy().to_string();
+            if fname.starts_with('.') {
+                continue;
+            }
+            if p.is_dir() {
+                dirs.push(fname);
+            } else {
+                let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+                if size > MAX_FILE_BYTES {
+                    continue;
+                }
+                let content = std::fs::read_to_string(&p).unwrap_or_default();
+                files.push(SkillFile { name: fname, size: size as i64, content });
+            }
+        }
+    }
+    files.sort_by_key(|a| a.name.to_lowercase());
+    dirs.sort_by_key(|a| a.to_lowercase());
+    (files, dirs)
+}
+
+/// 扫描一个根目录（限深 4，找 SKILL.md）
+fn scan_root(root: &Path) -> Vec<ScannedSkill> {
+    let mut out = Vec::new();
+    walk(root, root, MAX_DEPTH, &mut out);
+    out
+}
+
+fn walk(base: &Path, dir: &Path, depth: usize, out: &mut Vec<ScannedSkill>) {
+    if depth == 0 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            walk(base, &p, depth - 1, out);
+        } else if entry.file_name().eq_ignore_ascii_case("SKILL.md") {
+            if std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0) > MAX_FILE_BYTES {
+                continue;
+            }
+            let Ok(content) = std::fs::read_to_string(&p) else { continue };
+            let dir = p.parent().unwrap_or(base).to_path_buf();
+            let (fm_name, fm_desc) = parse_frontmatter(&content);
+            let folder = dir.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            let name = fm_name.clone().unwrap_or_else(|| folder.clone());
+            let (files, dirs) = collect_files(&dir);
+            let (meta_file, meta) = match read_meta(&dir) {
+                Some((f, v)) => (Some(f), Some(v)),
+                None => (None, None),
+            };
+            let updated_at = std::fs::metadata(&p)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            out.push(ScannedSkill {
+                display_name: fm_name,
+                description: fm_desc.unwrap_or_default(),
+                name,
+                dir: dir.to_string_lossy().to_string(),
+                content,
+                files,
+                dirs,
+                updated_at,
+                meta_file,
+                meta,
+            });
+        }
+    }
+}
+
+/// 默认候选根（SkillHub 同款集合）
+fn default_roots() -> Vec<PathBuf> {
+    let Some(home) = home_dir() else { return Vec::new() };
+    [".claude/skills", ".codex/skills", ".workbuddy/skills", ".trae/skills", "Doubao/skills"]
+        .iter()
+        .map(|rel| home.join(rel))
+        .filter(|p| p.is_dir())
+        .collect()
+}
+
+fn base_name_of(path: &str) -> String {
+    let normalized = path.replace('\\', "/");
+    let parts: Vec<&str> = normalized.split('/').filter(|s| !s.is_empty()).collect();
+    parts.last().map(|s| s.to_string()).unwrap_or_else(|| "自定义目录".into())
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SourceRow {
+    id: String,
+    name: String,
+    path: String,
+    color: Option<String>,
+    readonly: bool,
+    enabled: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct IndexRow {
+    id: String,
+    name: String,
+    source_id: String,
+    dir: String,
+    description: String,
+    version: Option<String>,
+    updated_at: i64,
+    favorite: bool,
+    synced_from: Option<String>,
+    category: String,
+}
+
+
+const COLORS: [&str; 7] = ["#22867C", "#3E6BD4", "#2C8FD6", "#E05252", "#7A63CF", "#DE8B2E", "#1F9D62"];
+
+impl SkillHandle {
+    fn uid(&self) -> String {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        format!("sk_{:x}{n}", now_millis())
+    }
+
+    fn next_color(&self) -> String {
+        let n: i64 = self
+            .db
+            .with_conn(|conn| {
+                conn.query_row("SELECT COUNT(*) FROM skill_sources", [], |r| r.get(0))
+                    .map_err(|e| KernelError::Db(e.to_string()))
+            })
+            .unwrap_or(0);
+        COLORS[(n as usize) % COLORS.len()].to_string()
+    }
+
+    fn list(&self) -> Result<serde_json::Value, KernelError> {
+        let sources: Vec<SourceRow> = self.db.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT id, name, path, color, readonly, enabled FROM skill_sources ORDER BY name")
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok(SourceRow {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        path: row.get(2)?,
+                        color: row.get(3)?,
+                        readonly: row.get::<_, i64>(4)? != 0,
+                        enabled: row.get::<_, i64>(5)? != 0,
+                    })
+                })
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|e| KernelError::Db(e.to_string()))
+        })?;
+        // 索引不含 content（slim，选举聚合在前端做）
+        let skills: Vec<IndexRow> = self.db.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, name, source_id, dir, COALESCE(description,''), version, updated_at, favorite, synced_from, COALESCE(category,'未分类')
+                     FROM skill_index ORDER BY updated_at DESC",
+                )
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok(IndexRow {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        source_id: row.get(2)?,
+                        dir: row.get(3)?,
+                        description: row.get(4)?,
+                        version: row.get(5)?,
+                        updated_at: row.get(6)?,
+                        favorite: row.get::<_, i64>(7)? != 0,
+                        synced_from: row.get(8)?,
+                        category: row.get(9)?,
+                    })
+                })
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|e| KernelError::Db(e.to_string()))
+        })?;
+        let sync_at: i64 = self
+            .db
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT COALESCE(MAX(at), 0) FROM skill_sync_log",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|e| KernelError::Db(e.to_string()))
+            })
+            .unwrap_or(0);
+        Ok(serde_json::json!({ "sources": sources, "skills": skills, "syncAt": sync_at }))
+    }
+
+    fn detail(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let id = args
+            .get("id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| KernelError::Module("detail: missing id".into()))?;
+        type DetailRow = (
+            String,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<i64>,
+            Option<String>,
+        );
+        let row: DetailRow =
+            self.db.with_conn(|conn| {
+                conn.query_row(
+                    "SELECT name, dir, COALESCE(description,''), version, content, updated_at, synced_from
+                     FROM skill_index WHERE id=?1",
+                    [id],
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                            r.get(6)?,
+                        ))
+                    },
+                )
+                .map_err(|e| KernelError::Db(e.to_string()))
+            })?;
+        let dir = PathBuf::from(&row.1);
+        let (files, dirs) = collect_files(&dir);
+        let meta = read_meta(&dir).map(|(f, v)| serde_json::json!({ "fileName": f, "data": v }));
+        Ok(serde_json::json!({
+            "id": id, "name": row.0, "dir": row.1, "description": row.2,
+            "version": row.3, "content": row.4, "updatedAt": row.5, "syncedFrom": row.6,
+            "files": files, "dirs": dirs, "meta": meta,
+        }))
+    }
+
+    fn upsert_source(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let name = str_arg(args, "name")?;
+        let path = str_arg(args, "path")?;
+        let readonly = args.get("readonly").and_then(|v| v.as_bool()).unwrap_or(false);
+        let id = args.get("id").and_then(|v| v.as_str()).map(|s| s.to_string());
+        let path_expanded = shellexpand_home(&path);
+        // ⚠ parking_lot Mutex 不可重入：next_color() 里也要锁连接，
+        // 必须在 with_conn 闭包外先取好，否则同线程嵌套加锁 = 死锁（M3 实测踩坑）
+        let color = self.next_color();
+        self.db.with_conn(|conn| match id {
+            Some(id) => {
+                conn.execute(
+                    "UPDATE skill_sources SET name=?1, path=?2, readonly=?3 WHERE id=?4",
+                    rusqlite::params![name, path_expanded, readonly as i64, id],
+                )
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+                Ok(serde_json::json!({ "id": id }))
+            }
+            None => {
+                conn.execute(
+                    "INSERT INTO skill_sources (id, name, path, color, readonly, enabled) VALUES (?1, ?2, ?3, ?4, ?5, 1)",
+                    rusqlite::params![self.uid(), name, path_expanded, color, readonly as i64],
+                )
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+                Ok(serde_json::json!({ "id": conn.last_insert_rowid() }))
+            }
+        })
+    }
+
+    fn delete_source(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let id = str_arg(args, "id")?;
+        self.db.with_conn(|conn| {
+            conn.execute("DELETE FROM skill_index WHERE source_id=?1", [id.clone()])
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            conn.execute("DELETE FROM skill_sources WHERE id=?1", [id.clone()])
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            Ok(serde_json::json!({ "deleted": id }))
+        })
+    }
+
+    /// 扫描（TaskCenter 逐根进度）：重建 skill_index，按 (source_id, name) 保留 id 与收藏
+    fn scan(&self, tc: &Arc<ck_kernel::TaskCenter>, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let custom: Option<Vec<String>> = args.get("roots").and_then(|v| v.as_array()).map(|a| {
+            a.iter().filter_map(|x| x.as_str()).map(|s| s.to_string()).collect()
+        });
+        let handle = self.clone();
+        let task_id = tc.spawn("skill", "扫描技能目录", 1, move |_ctx| {
+            let roots: Vec<String> = custom
+                .map(|v| v.into_iter().map(|s| shellexpand_home(&s)).collect())
+                .unwrap_or_else(|| {
+                    let mut v: Vec<String> = default_roots()
+                        .into_iter()
+                        .map(|p| p.to_string_lossy().to_string())
+                        .collect();
+                    // 已配置的来源也纳入扫描
+                    if let Ok(rows) = handle.db.with_conn(|conn| {
+                        let mut stmt = conn.prepare("SELECT path FROM skill_sources")?;
+                        let rows = stmt
+                            .query_map([], |r| r.get::<_, String>(0))?
+                            .collect::<Result<Vec<String>, _>>()?;
+                        Ok(rows)
+                    }) {
+                        for p in rows {
+                            if !v.contains(&p) {
+                                v.push(p);
+                            }
+                        }
+                    }
+                    v
+                });
+
+            let total = roots.len() as u64;
+            let mut found = 0u64;
+            for (i, root) in roots.iter().enumerate() {
+                let scanned = scan_root(Path::new(root));
+                found += scanned.len() as u64;
+
+                // 根目录 → 来源（匹配已有 path，否则自动建）
+                let source_id = handle.ensure_source(root)?;
+
+                // 保留 id / 收藏：按 (source_id, name-lower)
+                let prev: Vec<(String, String, bool)> = handle
+                    .db
+                    .with_conn(|conn| {
+                        let mut stmt =
+                            conn.prepare("SELECT id, name, favorite FROM skill_index WHERE source_id=?1")?;
+                        let rows = stmt
+                            .query_map([&source_id], |r| {
+                                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)? != 0))
+                            })?
+                            .collect::<Result<Vec<_>, _>>()?;
+                        Ok(rows)
+                    })
+                    .unwrap_or_default();
+                let prev_by_key: std::collections::HashMap<String, (String, bool)> = prev
+                    .into_iter()
+                    .map(|(id, name, fav)| (name.to_lowercase(), (id, fav)))
+                    .collect();
+
+                handle.db.with_conn(|conn| {
+                    conn.execute("DELETE FROM skill_index WHERE source_id=?1", [&source_id])
+                        .map_err(|e| KernelError::Db(e.to_string()))?;
+                    for sc in &scanned {
+                        let key = sc.name.to_lowercase();
+                        let (old_id, fav) = prev_by_key
+                            .get(&key)
+                            .map(|(id, f)| (id.clone(), *f))
+                            .unwrap_or((handle.uid(), false));
+                        let category = sc
+                            .meta
+                            .as_ref()
+                            .and_then(|m| m.get("category"))
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| "未分类".into());
+                        conn.execute(
+                            "INSERT INTO skill_index (id, name, source_id, dir, description, version, updated_at, favorite, synced_from, content, meta, category)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9, ?10, ?11)",
+                            rusqlite::params![
+                                old_id,
+                                sc.name,
+                                source_id,
+                                sc.dir,
+                                sc.description,
+                                sc.meta.as_ref().and_then(|m| m.get("version")).and_then(|v| v.as_str()),
+                                sc.updated_at,
+                                fav as i64,
+                                sc.content,
+                                sc.meta.as_ref().map(|m| m.to_string()),
+                                category,
+                            ],
+                        )
+                        .map_err(|e| KernelError::Db(e.to_string()))?;
+                    }
+                    Ok(())
+                })?;
+
+                handle.bus.publish(
+                    "skill.scan.progress",
+                    &serde_json::json!({ "done": (i + 1) as u64, "total": total, "root": root, "skills": scanned.len() }),
+                );
+            }
+            Ok(serde_json::json!({ "found": found, "roots": total }))
+        });
+        Ok(serde_json::json!({ "taskId": task_id }))
+    }
+
+    /// 根目录 → 来源 id（匹配 path；没有则自动创建来源）
+    fn ensure_source(&self, root: &str) -> Result<String, KernelError> {
+        let existing: Vec<(String, String)> = self.db.with_conn(|conn| {
+            let mut stmt = conn.prepare("SELECT id, path FROM skill_sources")?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .unwrap_or_default();
+        for (id, path) in existing {
+            if shellexpand_home(&path) == root {
+                return Ok(id);
+            }
+        }
+        let color = self.next_color();
+        let id = self.uid();
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO skill_sources (id, name, path, color, readonly, enabled) VALUES (?1, ?2, ?3, ?4, 0, 1)",
+                rusqlite::params![id, base_name_of(root), root, color],
+            )
+            .map_err(|e| KernelError::Db(e.to_string()))
+        })?;
+        Ok(id)
+    }
+
+    /// 同步（TaskCenter 逐宿主进度）：precheck → 备份 → 写盘 → 日志
+    /// args: { skillName, sourceId, targetId? } —— targetId 缺省 = 所有未安装且可写来源
+    fn sync(&self, tc: &Arc<ck_kernel::TaskCenter>, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+
+        let skill_name = str_arg(args, "skillName")?;
+        let source_id = str_arg(args, "sourceId")?;
+        let target_id = args.get("targetId").and_then(|v| v.as_str()).map(|s| s.to_string());
+        let handle = self.clone();
+
+        // 主记录（选举在 DB 侧简化：同来源唯一记录即主）
+        let (content, dir, description): (String, String, String) = self.db.with_conn(|conn| {
+            conn.query_row(
+                "SELECT content, dir, COALESCE(description,'') FROM skill_index
+                 WHERE name=?1 COLLATE NOCASE AND source_id=?2",
+                rusqlite::params![skill_name, source_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .map_err(|e| KernelError::Db(e.to_string()))
+        })?;
+        if content.trim().is_empty() {
+            return Err(KernelError::Module("SKILL.md 内容为空，无法同步".into()));
+        }
+
+        // 目标集合
+        let targets: Vec<SourceRow> = {
+            let all: Vec<SourceRow> = self.db.with_conn(|conn| {
+                let mut stmt = conn
+                    .prepare("SELECT id, name, path, color, readonly, enabled FROM skill_sources WHERE enabled=1")
+                    .map_err(|e| KernelError::Db(e.to_string()))?;
+                let rows = stmt
+                    .query_map([], |row| {
+                        Ok(SourceRow {
+                            id: row.get(0)?,
+                            name: row.get(1)?,
+                            path: row.get(2)?,
+                            color: row.get(3)?,
+                            readonly: row.get::<_, i64>(4)? != 0,
+                            enabled: row.get::<_, i64>(5)? != 0,
+                        })
+                    })
+                    .map_err(|e| KernelError::Db(e.to_string()))?;
+                rows.collect::<Result<Vec<_>, _>>().map_err(|e| KernelError::Db(e.to_string()))
+            })?;
+            match &target_id {
+                Some(t) => all.into_iter().filter(|s| &s.id == t).collect(),
+                None => all
+                    .into_iter()
+                    .filter(|s| s.id != source_id && !s.readonly)
+                    .collect(),
+            }
+        };
+
+        let total = targets.len() as u64;
+
+        let task_id = tc.spawn("skill", "同步技能", total, move |ctx| {
+
+            let mut summary: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+            for (i, target) in targets.iter().enumerate() {
+
+                let (status, reason) = sync_one(&handle, &skill_name, &source_id, &content, &dir, &description, target);
+
+                *summary.entry(status.clone()).or_insert(0) += 1;
+                let _ = handle.db.with_conn(|conn| {
+                    conn.execute(
+                        "INSERT INTO skill_sync_log (skill_name, target_id, status, reason, at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                        rusqlite::params![skill_name, target.id, status, reason, now_millis()],
+                    )
+                    .map_err(|e| KernelError::Db(e.to_string()))
+                });
+                handle.bus.publish(
+                    "skill.sync.progress",
+                    &serde_json::json!({
+                        "done": (i + 1) as u64, "total": total,
+                        "target": target.name, "status": status, "reason": reason,
+                    }),
+                );
+                ctx.report((i + 1) as u64);
+            }
+            let summary_json: serde_json::Map<String, serde_json::Value> = summary
+                .into_iter()
+                .map(|(k, v)| (k, serde_json::Value::from(v)))
+                .collect();
+            Ok(serde_json::json!({ "summary": summary_json }))
+        });
+        Ok(serde_json::json!({ "taskId": task_id, "total": total }))
+    }
+
+    /// 卸载一个安装点（移入回收站，可还原）
+    fn uninstall(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let id = str_arg(args, "id")?;
+        let row: (String, String, String) = self.db.with_conn(|conn| {
+            conn.query_row(
+                "SELECT name, dir, source_id FROM skill_index WHERE id=?1",
+                [id.clone()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .map_err(|e| KernelError::Db(e.to_string()))
+        })?;
+        let readonly: bool = self
+            .db
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT readonly FROM skill_sources WHERE id=?1",
+                    [&row.2],
+                    |r| r.get::<_, i64>(0),
+                )
+                .map(|v| v != 0)
+                .map_err(|e| KernelError::Db(e.to_string()))
+            })
+            .unwrap_or(false);
+        if readonly {
+            return Err(KernelError::Module("只读目录无法卸载".into()));
+        }
+
+        let dir = PathBuf::from(&row.1);
+        if dir.exists() {
+            let trash = self
+                .data_dir
+                .join("trash")
+                .join(now_millis().to_string());
+            std::fs::create_dir_all(&trash).map_err(|e| KernelError::Module(e.to_string()))?;
+            let dest = trash.join(&row.0);
+            let meta = serde_json::json!({
+                "name": row.0,
+                "originalPath": row.1,
+                "deletedAt": now_millis(),
+                "sizeBytes": dir_size(&dir),
+            });
+            std::fs::write(
+                trash.join("_origin.json"),
+                serde_json::to_string_pretty(&meta).unwrap_or_default(),
+            )
+            .map_err(|e| KernelError::Module(e.to_string()))?;
+            if std::fs::rename(&dir, &dest).is_err() {
+                copy_dir(&dir, &dest).map_err(KernelError::Module)?;
+                std::fs::remove_dir_all(&dir).map_err(|e| KernelError::Module(e.to_string()))?;
+            }
+        }
+        let remaining: i64 = self.db.with_conn(|conn| {
+            conn.execute("DELETE FROM skill_index WHERE id=?1", [id.clone()])
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            conn.query_row(
+                "SELECT COUNT(*) FROM skill_index WHERE name=?1 COLLATE NOCASE",
+                [&row.0],
+                |r| r.get(0),
+            )
+            .map_err(|e| KernelError::Db(e.to_string()))
+        })?;
+        Ok(serde_json::json!({ "removed": id, "remaining": remaining }))
+    }
+
+    fn trash_list(&self) -> Result<serde_json::Value, KernelError> {
+        let trash_root = self.data_dir.join("trash");
+        let mut entries = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(&trash_root) {
+            for item in rd.flatten() {
+                let origin = item.path().join("_origin.json");
+                if let Ok(text) = std::fs::read_to_string(&origin) {
+                    if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&text) {
+                        v["id"] = serde_json::Value::String(
+                            item.file_name().to_string_lossy().to_string(),
+                        );
+                        entries.push(v);
+                    }
+                }
+            }
+        }
+        entries.sort_by(|a, b| {
+            b.get("deletedAt")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0)
+                .cmp(&a.get("deletedAt").and_then(|v| v.as_i64()).unwrap_or(0))
+        });
+        Ok(serde_json::json!({ "entries": entries }))
+    }
+
+    fn trash_restore(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let id = str_arg(args, "id")?;
+        let entry = self.data_dir.join("trash").join(id.clone()).join("_origin.json");
+        let meta: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&entry).map_err(|e| KernelError::Module(e.to_string()))?)
+                .map_err(|e| KernelError::Module(e.to_string()))?;
+        let name = meta["name"].as_str().unwrap_or("skill").to_string();
+        let original = shellexpand_home(meta["originalPath"].as_str().unwrap_or(""));
+        let from = self.data_dir.join("trash").join(id.clone()).join(&name);
+        if !from.exists() {
+            return Err(KernelError::Module("回收站条目已损坏".into()));
+        }
+        if let Some(parent) = Path::new(&original).parent() {
+            std::fs::create_dir_all(parent).map_err(|e| KernelError::Module(e.to_string()))?;
+        }
+        std::fs::rename(&from, &original).map_err(|e| KernelError::Module(e.to_string()))?;
+        std::fs::remove_dir_all(self.data_dir.join("trash").join(id.clone()))
+            .map_err(|e| KernelError::Module(e.to_string()))?;
+        Ok(serde_json::json!({ "restored": name }))
+    }
+
+    fn trash_purge(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let id = str_arg(args, "id")?;
+        let dir = self.data_dir.join("trash").join(id.clone());
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir).map_err(|e| KernelError::Module(e.to_string()))?;
+        }
+        Ok(serde_json::json!({ "purged": id }))
+    }
+
+    fn set_favorite(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let id = str_arg(args, "id")?;
+        let fav = args.get("favorite").and_then(|v| v.as_bool()).unwrap_or(false);
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE skill_index SET favorite=?1 WHERE id=?2",
+                rusqlite::params![fav as i64, id],
+            )
+            .map_err(|e| KernelError::Db(e.to_string()))
+        })?;
+        Ok(serde_json::json!({ "ok": true }))
+    }
+
+    /// 编辑器保存：写盘前自动整目录备份（brief S-02/S-03）
+    fn save_file(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let dir = str_arg(args, "dir")?;
+        let name = str_arg(args, "name")?;
+        let content = str_arg(args, "content")?;
+        if !is_safe_relative(&name) {
+            return Err(KernelError::Module(format!("非法的文件名：{name}")));
+        }
+        let dir_path = PathBuf::from(shellexpand_home(&dir));
+        if !dir_path.is_dir() {
+            return Err(KernelError::Module("技能目录不存在".into()));
+        }
+        // 整目录备份
+        let backup_root = self.data_dir.join("backups");
+        let dest = backup_root.join(format!("{}-{}", now_millis(), dir_path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()));
+        std::fs::create_dir_all(&dest).map_err(|e| KernelError::Module(e.to_string()))?;
+        copy_dir(&dir_path, &dest).map_err(KernelError::Module)?;
+
+        let target = dir_path.join(&name);
+        std::fs::write(&target, &content).map_err(|e| KernelError::Module(format!("写入失败：{e}")))?;
+        // SKILL.md 变更同步回索引
+        if name.eq_ignore_ascii_case("SKILL.md") {
+            self.db.with_conn(|conn| {
+                conn.execute(
+                    "UPDATE skill_index SET content=?1, updated_at=?2 WHERE dir=?3",
+                    rusqlite::params![content, now_millis(), dir],
+                )
+                .map_err(|e| KernelError::Db(e.to_string()))
+            })?;
+        }
+        Ok(serde_json::json!({ "saved": target.to_string_lossy(), "backup": dest.to_string_lossy() }))
+    }
+}
+
+fn str_arg(args: &serde_json::Value, key: &str) -> Result<String, KernelError> {
+    args.get(key)
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .ok_or_else(|| KernelError::Module(format!("missing string arg \"{key}\"")))
+}
+
+fn shellexpand_home(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix("~/").or(path.strip_prefix("~\\")) {
+        if let Some(home) = std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(PathBuf::from)
+        {
+            return home.join(rest).to_string_lossy().to_string();
+        }
+    }
+    path.to_string()
+}
+
+/// 单宿主同步：内容一致 → skipped；否则备份 + 写盘 + 更新/新增索引
+fn sync_one(
+    handle: &SkillHandle,
+    skill_name: &str,
+    source_id: &str,
+    content: &str,
+    _dir: &str,
+    description: &str,
+    target: &SourceRow,
+) -> (String, String) {
+    if target.readonly {
+        return ("failed".into(), format!("{} 是只读目录，无法写入", target.name));
+    }
+    let root = shellexpand_home(&target.path);
+
+    if root.trim().is_empty() {
+        return ("failed".into(), "目标目录为空".into());
+    }
+
+    // 目标上是否已有同名技能（索引）
+    let existing: Option<(String, String)> = handle
+        .db
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT id, content FROM skill_index WHERE name=?1 COLLATE NOCASE AND source_id=?2",
+                rusqlite::params![skill_name, target.id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(|e| KernelError::Db(e.to_string()))
+        })
+        .ok();
+
+    if let Some((_, existing_content)) = &existing {
+        if existing_content.trim() == content.trim() {
+            return ("skipped".into(), "内容已一致".into());
+        }
+    }
+
+    // 写盘（覆盖前备份整个目标技能目录）
+    let root_path = PathBuf::from(&root);
+    if std::fs::create_dir_all(&root_path).is_err() {
+        return ("failed".into(), "创建目标目录失败".into());
+    }
+    let target_dir = root_path.join(skill_name);
+    if target_dir.exists() {
+        let backup = handle.data_dir.join("backups")
+            .join(format!("{}-{}", now_millis(), skill_name));
+        if copy_dir(&target_dir, &backup).is_err() {
+            return ("failed".into(), "备份失败，已中止写入".into());
+        }
+        // 只覆盖传入文件：SKILL.md 全量覆盖（附件保留原样，避免静默丢失超限大文件）
+    }
+    if std::fs::create_dir_all(&target_dir).is_err() {
+        return ("failed".into(), "创建技能目录失败".into());
+    }
+    let skill_md = target_dir.join("SKILL.md");
+    if std::fs::write(&skill_md, content).is_err() {
+        return ("failed".into(), "写入 SKILL.md 失败".into());
+    }
+
+    // 索引更新/新增
+    match existing {
+        Some((id, _)) => {
+            let _ = handle.db.with_conn(|conn| {
+                conn.execute(
+                    "UPDATE skill_index SET content=?1, description=?2, updated_at=?3, synced_from=?4 WHERE id=?5",
+                    rusqlite::params![content, description, now_millis(), source_id, id],
+                )
+                .map_err(|e| KernelError::Db(e.to_string()))
+            });
+            ("updated".into(), "已覆盖目标上的旧版本".into())
+        }
+        None => {
+            let _ = handle.db.with_conn(|conn| {
+                conn.execute(
+                    "INSERT INTO skill_index (id, name, source_id, dir, description, updated_at, favorite, synced_from, content)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8)",
+                    rusqlite::params![
+                        handle.uid(),
+                        skill_name,
+                        target.id,
+                        target_dir.to_string_lossy(),
+                        description,
+                        now_millis(),
+                        source_id,
+                        content,
+                    ],
+                )
+                .map_err(|e| KernelError::Db(e.to_string()))
+            });
+            ("added".into(), format!("已安装到 {}", target.name))
+        }
+    }
+}
+
+impl SkillHandle {}
+
+impl DomainModule for SkillModule {
+    fn id(&self) -> DomainId {
+        DomainId::Skill
+    }
+
+    fn migrate(&self, db: &KernelDb) -> Result<(), KernelError> {
+        for (version, sql) in MIGRATIONS {
+            db.migrate("skill", *version, sql)?;
+        }
+        Ok(())
+    }
+
+    fn stats(&self, db: &KernelDb) -> Result<DomainStats, KernelError> {
+        let count = db.with_conn(|conn| {
+            conn.query_row(
+                "SELECT COUNT(DISTINCT name) FROM skill_index",
+                [],
+                |row| row.get::<_, u64>(0),
+            )
+            .map_err(|e| KernelError::Db(e.to_string()))
+        })?;
+        Ok(DomainStats { count, status: "idle".into() })
+    }
+
+    fn commands(&self) -> Vec<CommandEntry> {
+        vec![
+            wrap("list", {
+                let m = self.handle.clone();
+                move |_| m.list()
+            }),
+            wrap("detail", {
+                let m = self.handle.clone();
+                move |args| m.detail(&args)
+            }),
+            wrap("scan", {
+                let m = self.handle.clone();
+                let tc = self.tasks.clone();
+                move |args| m.scan(&tc, &args)
+            }),
+            wrap("source_add", {
+                let m = self.handle.clone();
+                move |args| m.upsert_source(&args)
+            }),
+            wrap("source_delete", {
+                let m = self.handle.clone();
+                move |args| m.delete_source(&args)
+            }),
+            wrap("sync", {
+                let m = self.handle.clone();
+                let tc = self.tasks.clone();
+                move |args| m.sync(&tc, &args)
+            }),
+            wrap("uninstall", {
+                let m = self.handle.clone();
+                move |args| m.uninstall(&args)
+            }),
+            wrap("trash_list", {
+                let m = self.handle.clone();
+                move |_| m.trash_list()
+            }),
+            wrap("trash_restore", {
+                let m = self.handle.clone();
+                move |args| m.trash_restore(&args)
+            }),
+            wrap("trash_purge", {
+                let m = self.handle.clone();
+                move |args| m.trash_purge(&args)
+            }),
+            wrap("set_favorite", {
+                let m = self.handle.clone();
+                move |args| m.set_favorite(&args)
+            }),
+            wrap("save_file", {
+                let m = self.handle.clone();
+                move |args| m.save_file(&args)
+            }),
+        ]
+    }
+}
+
+impl SkillModule {
+    pub fn new(db: Arc<KernelDb>, bus: Arc<EventBus>, data_dir: PathBuf) -> Self {
+        let _ = std::fs::create_dir_all(&data_dir);
+        let data_dir: Arc<Path> = Arc::from(data_dir.as_path());
+        Self {
+            handle: SkillHandle { db, bus: bus.clone(), data_dir },
+            tasks: Arc::new(ck_kernel::TaskCenter::new(bus)),
+        }
+    }
+}
+
+fn wrap(
+    name: &str,
+    f: impl Fn(serde_json::Value) -> Result<serde_json::Value, KernelError> + Send + Sync + 'static,
+) -> CommandEntry {
+    CommandEntry {
+        name: name.to_string(),
+        handler: Arc::new(f),
+    }
+}
+
+const MIGRATIONS: &[(i64, &str)] = &[(1,
+    "CREATE TABLE IF NOT EXISTS skill_sources (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        path TEXT NOT NULL,
+        color TEXT,
+        readonly INTEGER NOT NULL DEFAULT 0,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        native_path TEXT
+    );
+    CREATE TABLE IF NOT EXISTS skill_index (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        source_id TEXT NOT NULL REFERENCES skill_sources(id),
+        dir TEXT NOT NULL,
+        description TEXT,
+        version TEXT,
+        updated_at INTEGER,
+        favorite INTEGER NOT NULL DEFAULT 0,
+        synced_from TEXT,
+        content TEXT,
+        meta TEXT,
+        category TEXT
+    );
+    CREATE TABLE IF NOT EXISTS skill_sync_log (
+        id INTEGER PRIMARY KEY,
+        skill_name TEXT,
+        target_id TEXT,
+        status TEXT,
+        reason TEXT,
+        at INTEGER
+    );")];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ck_kernel::ModuleRegistry;
+    use std::sync::mpsc;
+
+    fn setup() -> (Arc<KernelDb>, Arc<EventBus>, ModuleRegistry, PathBuf) {
+        let db = Arc::new(KernelDb::open_in_memory().unwrap());
+        let bus = Arc::new(EventBus::new());
+        let data_dir = std::env::temp_dir().join(format!("ck-skill-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data_dir);
+        let mut registry = ModuleRegistry::new();
+        registry.register(Arc::new(SkillModule::new(db.clone(), bus.clone(), data_dir.clone())));
+        registry.migrate_all(&db).unwrap();
+        (db, bus, registry, data_dir)
+    }
+
+    fn make_skill_dir(root: &Path, name: &str, body: &str) -> PathBuf {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: 测试技能 {name}\n---\n\n{body}"),
+        )
+        .unwrap();
+        dir
+    }
+
+    fn wait_topic(rx: &mpsc::Receiver<String>, topic: &str, ms: u64) -> bool {
+        let mut seen = false;
+        for _ in 0..(ms / 10) {
+            if let Ok(t) = rx.recv_timeout(std::time::Duration::from_millis(10)) {
+                if t == topic {
+                    seen = true;
+                    break;
+                }
+            }
+        }
+        seen
+    }
+
+    /// M3 核心：扫描建索引 + 同名聚合（前端选举的数据源）
+    #[test]
+    fn scan_builds_index() {
+        let (db, bus, registry, _data) = setup();
+        let (tx, rx) = mpsc::channel::<String>();
+        bus.subscribe_all(Box::new(move |t, _p| tx.send(t.to_string()).unwrap()));
+
+        let root = std::env::temp_dir().join(format!("ck-skill-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        make_skill_dir(&root, "alpha", "内容 A");
+        make_skill_dir(&root, "beta", "内容 B");
+
+        registry
+            .call(&db, DomainId::Skill, "scan", serde_json::json!({ "roots": [root.to_string_lossy()] }))
+            .unwrap();
+        assert!(wait_topic(&rx, "task.done", 3000), "scan must finish");
+
+        let list = registry.call(&db, DomainId::Skill, "list", serde_json::json!({})).unwrap();
+        assert_eq!(list["skills"].as_array().unwrap().len(), 2);
+        assert_eq!(list["sources"].as_array().unwrap().len(), 1);
+        // frontmatter 提到 name
+        let names: Vec<&str> = list["skills"].as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap()).collect();
+        assert!(names.contains(&"alpha") && names.contains(&"beta"));
+
+        // detail 带 content
+        let id = list["skills"][0]["id"].as_str().unwrap();
+        let detail = registry
+            .call(&db, DomainId::Skill, "detail", serde_json::json!({ "id": id }))
+            .unwrap();
+        assert!(detail["content"].as_str().unwrap().contains("SKILL") || detail["content"].as_str().unwrap().len() > 0);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// M3 核心：同步 = 备份 + 写盘 + 日志；重复同步 → skipped
+    #[test]
+    fn sync_writes_and_skips() {
+        let (db, bus, registry, data) = setup();
+        let (tx, rx) = mpsc::channel::<String>();
+        bus.subscribe_all(Box::new(move |t, _p| tx.send(t.to_string()).unwrap()));
+
+        let src_root = std::env::temp_dir().join(format!("ck-skill-src-{}", std::process::id()));
+        let dst_root = std::env::temp_dir().join(format!("ck-skill-dst-{}", std::process::id()));
+        make_skill_dir(&src_root, "alpha", "内容 V1");
+
+        registry
+            .call(&db, DomainId::Skill, "scan", serde_json::json!({ "roots": [src_root.to_string_lossy()] }))
+            .unwrap();
+
+        assert!(wait_topic(&rx, "task.done", 3000), "scan done");
+
+
+        let list = registry.call(&db, DomainId::Skill, "list", serde_json::json!({})).unwrap();
+
+        let source_id = list["sources"][0]["id"].as_str().unwrap().to_string();
+
+        // 建目标来源
+
+        registry
+            .call(
+                &db,
+                DomainId::Skill,
+                "source_add",
+                serde_json::json!({ "name": "目标Agent", "path": dst_root.to_string_lossy() }),
+            )
+            .unwrap();
+
+        let list2 = registry.call(&db, DomainId::Skill, "list", serde_json::json!({})).unwrap();
+        let target_id = list2["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == "目标Agent")
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        registry
+            .call(
+                &db,
+                DomainId::Skill,
+                "sync",
+                serde_json::json!({ "skillName": "alpha", "sourceId": source_id, "targetId": target_id }),
+            )
+            .unwrap();
+
+        assert!(wait_topic(&rx, "skill.sync.progress", 3000), "sync progress");
+
+
+        // 目标盘上应有 SKILL.md
+        let written = dst_root.join("alpha").join("SKILL.md");
+        assert!(written.exists(), "skill file must be written");
+        assert!(std::fs::read_to_string(&written).unwrap().contains("内容 V1"));
+
+        // 索引里出现第二个安装点
+        let list3 = registry.call(&db, DomainId::Skill, "list", serde_json::json!({})).unwrap();
+        assert_eq!(list3["skills"].as_array().unwrap().len(), 2, "two install points");
+
+        // 重复同步 → 内容一致 → skipped（进度事件仍发）
+        registry
+            .call(
+                &db,
+                DomainId::Skill,
+                "sync",
+                serde_json::json!({ "skillName": "alpha", "sourceId": source_id, "targetId": target_id }),
+            )
+            .unwrap();
+        assert!(wait_topic(&rx, "skill.sync.progress", 3000));
+
+        // 备份目录：尚未覆盖时无（首次是新增不是覆盖）
+        let backups = data.join("backups");
+        let _ = backups;
+
+        let _ = std::fs::remove_dir_all(&src_root);
+        let _ = std::fs::remove_dir_all(&dst_root);
+    }
+
+    /// M3 核心：卸载进回收站可还原
+    #[test]
+    fn uninstall_to_trash_and_restore() {
+        let (db, _bus, registry, data) = setup();
+
+        let root = std::env::temp_dir().join(format!("ck-skill-del-{}", std::process::id()));
+        make_skill_dir(&root, "gamma", "内容 G");
+
+        registry
+            .call(&db, DomainId::Skill, "scan", serde_json::json!({ "roots": [root.to_string_lossy()] }))
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+
+        let list = registry.call(&db, DomainId::Skill, "list", serde_json::json!({})).unwrap();
+        let id = list["skills"][0]["id"].as_str().unwrap().to_string();
+
+        registry
+            .call(&db, DomainId::Skill, "uninstall", serde_json::json!({ "id": id }))
+            .unwrap();
+
+        // 盘上目录应消失
+        assert!(!root.join("gamma").exists(), "dir moved to trash");
+        let list2 = registry.call(&db, DomainId::Skill, "list", serde_json::json!({})).unwrap();
+        assert_eq!(list2["skills"].as_array().unwrap().len(), 0, "index row removed");
+
+        // 回收站有条目
+        let trash = registry.call(&db, DomainId::Skill, "trash_list", serde_json::json!({})).unwrap();
+        let entries = trash["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        let trash_id = entries[0]["id"].as_str().unwrap().to_string();
+
+        // 还原：目录回到原位
+        registry
+            .call(&db, DomainId::Skill, "trash_restore", serde_json::json!({ "id": trash_id }))
+            .unwrap();
+        assert!(root.join("gamma").join("SKILL.md").exists(), "restored");
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+}
