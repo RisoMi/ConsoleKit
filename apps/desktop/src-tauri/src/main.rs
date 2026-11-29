@@ -238,7 +238,11 @@ fn main() {
             // 事件桥：Rust 侧一切 EventBus 事件转发给前端（壳是唯一旁听者，R7）
             let bridge_handle = handle.clone();
             bus.subscribe_all(Box::new(move |topic, payload| {
-                let _ = bridge_handle.emit(topic, payload);
+                // ⚠ Tauri 2 事件名只允许 alphanumeric 与 - / : _ —— EventBus 的点分 topic
+                // （app.scan.progress）必须在此换成冒号，否则前端 listen 直接报
+                // "Event name must include only alphanumeric characters, '-', '/', ':' and '_'"
+                let safe = topic.replace('.', ":");
+                let _ = bridge_handle.emit(&safe, payload);
             }));
 
             let registry = Arc::new(RwLock::new(build_registry(
