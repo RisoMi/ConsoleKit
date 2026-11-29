@@ -31,6 +31,19 @@ const newCatDialog = ref(false)
 const newCatName = ref('')
 /** 新建分类后自动归类到该分类的应用（从右键菜单进入时记录） */
 const newCatPendingApp = ref<AppRow | null>(null)
+/** 删除分类确认（级联面板 ✕ 触发；删除后组内应用回到未分类） */
+const confirmCat = ref<{ id: number; name: string } | null>(null)
+
+async function confirmCatYes() {
+  if (!confirmCat.value) return
+  await store.groupDelete(confirmCat.value.id)
+  toasts.value?.pushToast({
+    tone: 'success',
+    title: '分类已删除',
+    subtitle: `「${confirmCat.value.name}」内的应用已回到未分类`,
+  })
+  confirmCat.value = null
+}
 
 // A-02 编辑抽屉
 const drawerOpen = ref(false)
@@ -707,6 +720,17 @@ function onAssignChange() {
       @cancel="confirmBatchRemove = false"
     />
 
+    <!-- 删除分类确认：成员应用回到未分类 -->
+    <ConfirmDialog
+      :open="confirmCat !== null"
+      :title="`删除分类「${confirmCat?.name ?? ''}」？`"
+      :description="`分类内的应用不会被删除，它们将回到「未分类」。`"
+      confirm-text="删除分类"
+      danger
+      @confirm="confirmCatYes"
+      @cancel="confirmCat = null"
+    />
+
     <!-- 新建分类对话框（筛选条右侧统一按钮入口） -->
     <Teleport to="body">
       <div v-if="newCatDialog" class="scrim" @click.self="newCatDialog = false">
@@ -751,16 +775,28 @@ function onAssignChange() {
               分类<span class="sub-arrow">▸</span>
             </button>
             <div v-if="ctxSub === 'category'" class="ctx-submenu">
-              <button
+              <div
                 v-for="g in store.groups"
                 :key="g.id"
-                class="ctx-item"
-                :class="{ on: ctxMenu.item.groupId === g.id }"
-                type="button"
-                @click.stop="ctxAssignTo(g.id)"
+                class="ctx-row cat-line"
               >
-                {{ g.name }}
-              </button>
+                <button
+                  class="ctx-item"
+                  :class="{ on: ctxMenu.item.groupId === g.id }"
+                  type="button"
+                  @click.stop="ctxAssignTo(g.id)"
+                >
+                  {{ g.name }}
+                </button>
+                <button
+                  class="cat-del"
+                  type="button"
+                  title="删除分类"
+                  @click.stop="confirmCat = { id: g.id, name: g.name }"
+                >
+                  ✕
+                </button>
+              </div>
               <button
                 v-if="ctxMenu.item.groupId !== null"
                 class="ctx-item muted"
@@ -1086,6 +1122,30 @@ function onAssignChange() {
   display: flex;
   flex-direction: column;
   z-index: 1;
+}
+.cat-line {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.cat-line .ctx-item {
+  flex: 1;
+  min-width: 0;
+}
+.cat-del {
+  width: 20px;
+  height: 24px;
+  flex: none;
+  border: none;
+  border-radius: var(--ck-radius-s);
+  background: transparent;
+  color: var(--ck-on-surface-3);
+  font-size: 11px;
+  cursor: pointer;
+}
+.cat-del:hover {
+  background: var(--ck-danger-soft);
+  color: var(--ck-danger);
 }
 .ctx-empty {
   padding: 8px 10px;
