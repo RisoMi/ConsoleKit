@@ -873,14 +873,16 @@ function onAssignChange() {
 
 /* 图标网格 */
 .grid {
-  /* A1 图标尺寸三档：所有派生量都挂在同一个元素上（AppMgr 的教训） */
-  --icon-size: 44px;
-  --card-row: 125px;
+  /* A1 图标尺寸三档：所有派生量都挂在同一个元素上（AppMgr 的教训）
+     Windows 风格：默认图标 48，行高 = 图标 + 名称 + 呼吸 */
+  --icon-size: 48px;
+  --card-row: 104px;
   display: grid;
   /* 8 列等宽：minmax(0,1fr) 压掉 auto 下限，长应用名不再把某列撑宽（修复"二三列很宽"） */
-  grid-template-columns: repeat(8, minmax(0, 1fr));
+  /* Windows 开始菜单式：等宽图标格，按容器自适应列数 */
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
   grid-auto-rows: var(--card-row);
-  gap: 12px;
+  gap: 4px;
   overflow-x: hidden;
   overflow-y: auto;
   align-content: start;
@@ -888,30 +890,35 @@ function onAssignChange() {
 }
 .grid[data-icon-size='sm'] {
   --icon-size: 28px;
-  --card-row: 96px;
+  --card-row: 78px;
 }
 .grid[data-icon-size='lg'] {
-  --icon-size: 60px;
-  --card-row: 152px;
+  --icon-size: 64px;
+  --card-row: 128px;
 }
+/* Windows 效果：无卡片底，只有图标 + 名称；悬浮出现淡圆角高亮 */
 .card {
   position: relative;
   min-width: 0;
   height: var(--card-row);
-  border-radius: var(--ck-radius-l);
-  background: var(--ck-panel);
-  border: 1px solid var(--ck-line);
-  box-shadow: var(--ck-shadow-e1);
+  border: 1px solid transparent;
+  border-radius: var(--ck-radius-m);
+  background: transparent;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 8px;
+  gap: 8px;
+  padding: 6px 4px;
   cursor: default;
 }
 .card:hover {
-  box-shadow: var(--ck-shadow-e2);
+  background: var(--ck-line);
+}
+.card.selected,
+.card.checked {
+  background: var(--ck-accent-soft);
+  border-color: var(--ck-accent);
 }
 .card.launching {
   animation: pulse 680ms var(--ck-ease);
@@ -930,13 +937,20 @@ function onAssignChange() {
   place-items: center;
   color: #fff;
   font-weight: 500;
+  flex: none;
+}
+/* 首字母色块保持圆角（无 PE 图标时的兜底） */
+.icon-img {
+  border-radius: 0;
 }
 .icon-img {
   object-fit: contain;
   background: transparent;
 }
 .card-name {
-  font-size: 11px;
+  font-size: 12px;
+  line-height: 16px;
+  text-align: center;
   color: var(--ck-on-surface);
   max-width: 100%;
   overflow: hidden;
@@ -952,8 +966,10 @@ function onAssignChange() {
 }
 .star {
   position: absolute;
-  top: 6px;
-  right: 6px;
+  top: 4px;
+  right: 4px;
+  opacity: 0;
+  transition: opacity var(--ck-dur) var(--ck-ease);
   width: 20px;
   height: 20px;
   border: none;
@@ -984,9 +1000,12 @@ function onAssignChange() {
   color: var(--ck-danger);
 }
 .card.add {
-  border-style: dashed;
-  background: transparent;
-  box-shadow: none;
+  border: 1px dashed var(--ck-line-strong);
+  border-radius: var(--ck-radius-m);
+}
+.card.add:hover {
+  border-color: var(--ck-accent);
+  background: var(--ck-accent-soft);
 }
 /* 拖拽视觉 */
 .pill.drop-hover,
@@ -1380,14 +1399,14 @@ function onAssignChange() {
 .skeletons {
   grid-column: 1 / -1;
   display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 4px;
 }
 .sk-card {
-  height: 108px;
-  border-radius: var(--ck-radius-l);
-  background: var(--ck-panel);
-  border: 1px solid var(--ck-line);
+  height: var(--card-row);
+  border-radius: var(--ck-radius-m);
+  background: var(--ck-panel-sunken);
+  border: none;
   padding: 14px;
   display: flex;
   flex-direction: column;
