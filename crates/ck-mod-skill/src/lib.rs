@@ -271,6 +271,23 @@ fn default_roots() -> Vec<PathBuf> {
         .collect()
 }
 
+/// 已知 Agent 技能根目录 → 显示名。默认根的最后一段全是 "skills"，
+/// 直接取段名会让所有来源同名——按路径特征映射回 Agent 名（SkillHub AGENT_PATHS 回归）。
+fn agent_name_for(root: &str) -> Option<&'static str> {
+    let p = root.replace('\\', "/").to_lowercase();
+    const TABLE: [(&str, &str); 5] = [
+        ("/.claude/", "Claude"),
+        ("/.codex/", "Codex"),
+        ("/.workbuddy/", "WorkBuddy"),
+        ("/.trae/", "Trae"),
+        ("/doubao/", "豆包"),
+    ];
+    TABLE
+        .iter()
+        .find(|(m, _)| p.contains(m))
+        .map(|(_, n)| *n)
+}
+
 fn base_name_of(path: &str) -> String {
     let normalized = path.replace('\\', "/");
     let parts: Vec<&str> = normalized.split('/').filter(|s| !s.is_empty()).collect();
@@ -584,8 +601,21 @@ impl SkillHandle {
             Ok(rows)
         })
         .unwrap_or_default();
+        let display_name = agent_name_for(root)
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| base_name_of(root));
         for (id, path) in existing {
             if shellexpand_home(&path) == root {
+                // 旧库纠正：历史版本把所有来源都叫 "skills"，扫描时顺手改名
+                if agent_name_for(root).is_some() {
+                    let _ = self.db.with_conn(|conn| {
+                        conn.execute(
+                            "UPDATE skill_sources SET name=?1 WHERE id=?2 AND name IN ('skills', 'skill')",
+                            rusqlite::params![display_name, id],
+                        )
+                        .map_err(|e| KernelError::Db(e.to_string()))
+                    });
+                }
                 return Ok(id);
             }
         }
@@ -594,7 +624,7 @@ impl SkillHandle {
         self.db.with_conn(|conn| {
             conn.execute(
                 "INSERT INTO skill_sources (id, name, path, color, readonly, enabled) VALUES (?1, ?2, ?3, ?4, 0, 1)",
-                rusqlite::params![id, base_name_of(root), root, color],
+                rusqlite::params![id, display_name, root, color],
             )
             .map_err(|e| KernelError::Db(e.to_string()))
         })?;
@@ -1560,6 +1590,39 @@ mod tests {
         assert!(root.join("gamma").join("SKILL.md").exists(), "restored");
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// 来源命名：/.claude/ 路径 → "Claude"（agent_name_for 映射回归）
+    #[test]
+    fn agent_source_naming() {
+        let (db, _bus, registry, data) = setup();
+        let home = std::env::temp_dir().join(format!("ck-agent-home-{}", std::process::id()));
+        let claude_root = home.join(".claude").join("skills");
+        make_skill_dir(&claude_root, "alpha", "内容 A");
+
+        registry
+            .call(&db, DomainId::Skill, "scan", serde_json::json!({ "roots": [claude_root.to_string_lossy()] }))
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+
+        let list = registry.call(&db, DomainId::Skill, "list", serde_json::json!({})).unwrap();
+        let sources = list["sources"].as_array().unwrap();
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0]["name"], "Claude", "agent path maps to agent name");
+
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn maps_known_agents() {
+        assert_eq!(
+            agent_name_for("C:////Users////me/.claude/skills"),
+            Some("Claude")
+        );
+        assert_eq!(agent_name_for("/home/u/.workbuddy/skills"), Some("WorkBuddy"));
+        assert_eq!(agent_name_for("/x/Doubao/skills"), Some("豆包"));
+        assert_eq!(agent_name_for("/random/dir"), None);
     }
 
     /// G-01 ★★ 导入导出往返：export → zip 落盘 → import_zip 写到新来源 + 建索引
