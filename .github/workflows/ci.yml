@@ -36,6 +36,9 @@ jobs:
       - name: Frontend lint
         run: pnpm lint
 
+      - name: Frontend unit tests (escStack)
+        run: pnpm --filter @ck/kernel test
+
       - name: Rust clippy
         run: cargo clippy --workspace -- -D warnings
 

@@ -155,13 +155,13 @@ watch(
       escStack.push('search', onEsc)
       cursor.value = 0
     } else {
-      escStack.pop()
+      escStack.pop('search')
     }
   }
 )
 
 onBeforeUnmount(() => {
-  if (paletteState.open) escStack.pop()
+  if (paletteState.open) escStack.pop('search')
 })
 
 function onKeydown(e: KeyboardEvent) {

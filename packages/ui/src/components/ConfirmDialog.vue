@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { onMounted, onBeforeUnmount } from 'vue'
 /**
  * 确认框（F-01）：brief §5.2 —— 必须回显对象与后果，禁止只写"确定吗"。
  * Esc 逐层退出由页面层经 kernel escStack 注册（ui 不依赖 kernel，方案 §5 依赖图）。
@@ -15,6 +16,16 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{ confirm: []; cancel: [] }>()
+
+// Esc 兜底：栈空时（或 capture 分发未消费时）由组件自行响应 Esc 取消。
+// 栈消费时 App.vue 的 capture 分发器会 stopPropagation，此处收不到。
+function onDlgKey(e: KeyboardEvent) {
+  if (props.open && e.key === 'Escape') {
+    emit('cancel')
+  }
+}
+onMounted(() => window.addEventListener('keydown', onDlgKey))
+onBeforeUnmount(() => window.removeEventListener('keydown', onDlgKey))
 </script>
 
 <template>

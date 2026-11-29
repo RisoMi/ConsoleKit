@@ -165,6 +165,16 @@ static BOOT_T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::n
 fn main() {
     let _ = BOOT_T0.set(std::time::Instant::now());
     tauri::Builder::default()
+        .on_window_event(|window, event| {
+            // X-01「关闭行为」：mac 关窗 = 隐藏（应用常驻，⌘Tab 可回）；
+            // Windows 关窗 = 退出进程（decorations=false 时 win-btn close 走同一事件）
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if cfg!(target_os = "macos") {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
@@ -220,6 +230,21 @@ fn main() {
                 config,
                 registry,
             });
+            // X-01「应用菜单」：mac 应用菜单栏（Windows 无系统菜单语义，跳过）
+            #[cfg(target_os = "macos")]
+            {
+                use tauri::menu::SubmenuBuilder;
+                let submenu = SubmenuBuilder::new(app, "ConsoleKit")
+                    .about(None)?
+                    .separator()
+                    .services()?
+                    .separator()
+                    .hide()?
+                    .quit()?
+                    .build()?;
+                app.set_menu(submenu)?;
+            }
+
             // 注册系统级快捷键（Rust 侧注册，无需前端 capability）
             let _ = if cfg!(target_os = "macos") {
                 app.global_shortcut().register("alt+space")

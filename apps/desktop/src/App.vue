@@ -5,7 +5,7 @@
  */
 import { onBeforeUnmount, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { listenTopic } from '@ck/kernel'
+import { escStack, listenTopic } from '@ck/kernel'
 import WindowChrome from './shell/WindowChrome.vue'
 import PalettePanel from './shell/PalettePanel.vue'
 import HelpOverlay from './shell/HelpOverlay.vue'
@@ -18,6 +18,16 @@ const settings = useSettingsStore()
 function onKey(e: KeyboardEvent) {
   const el = e.target as HTMLElement | null
   const typing = el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)
+
+  // Esc 分发器（brief §7）：capture 阶段先走 Esc 栈；栈消费了本次按键，
+  // 就拦住 ConfirmDialog 等组件的自行处理（组件只作栈空时的兜底）。
+  if (e.key === 'Escape') {
+    if (escStack.pop()) {
+      e.preventDefault()
+      e.stopPropagation()
+    }
+    return
+  }
 
   // ⌘/Ctrl+K：命令面板（输入框内也允许）
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -34,7 +44,8 @@ function onKey(e: KeyboardEvent) {
 }
 
 onMounted(() => {
-  window.addEventListener('keydown', onKey)
+  // capture：Esc 分发必须先于组件层 listener
+  window.addEventListener('keydown', onKey, true)
   void settings.init()
   // 真·全局热键（Rust global-shortcut 插件）：窗口未聚焦也能唤起面板
   void listenTopic('ck.palette', () => {
@@ -43,7 +54,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-  window.removeEventListener('keydown', onKey)
+  window.removeEventListener('keydown', onKey, true)
 })
 </script>
 

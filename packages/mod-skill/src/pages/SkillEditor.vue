@@ -51,7 +51,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
-  escStack.pop()
+  escStack.pop('full-editor')
 })
 
 async function save() {

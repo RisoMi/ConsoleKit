@@ -454,10 +454,21 @@ watch(
     if (selecting) {
       escStack.push('multi-select', () => store.exitSelecting())
     } else {
-      escStack.pop()
+      escStack.pop('multi-select')
     }
   }
 )
+
+/** A-02 编辑抽屉入 Esc 栈（brief §7'抽屉'层） */
+watch(drawerOpen, (open) => {
+  if (open) {
+    escStack.push('drawer', () => {
+      drawerOpen.value = false
+    })
+  } else {
+    escStack.pop('drawer')
+  }
+})
 
 /** F-02 右键菜单入 Esc 栈（层级在多选之前） */
 watch(
@@ -469,7 +480,7 @@ watch(
         return true
       })
     } else {
-      escStack.pop()
+      escStack.pop('context-menu')
     }
   }
 )

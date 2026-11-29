@@ -22,7 +22,7 @@ const SHORTCUTS = [
 
 function toggle() {
   if (open.value) {
-    escStack.pop()
+    escStack.pop('help')
     open.value = false
   } else {
     escStack.push('help', () => {
