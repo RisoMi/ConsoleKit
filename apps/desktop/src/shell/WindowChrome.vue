@@ -16,6 +16,30 @@ const searchPlaceholder = computed(() =>
 )
 const searchHotkey = computed(() => (isMac ? '⌘K' : 'Ctrl K'))
 
+/**
+ * 手动拖拽（M5 修复"窗口无法拖动"）：不再依赖 Tauri 的 drag-region 属性探测，
+ * mousedown 时自行调 startDragging——行为确定性 100%。
+ * 命中规则：按下点在 data-tauri-drag-region 标记内，且不在任何交互控件上。
+ */
+async function dragStart(e: MouseEvent) {
+  if (e.button !== 0 || !isTauri()) return
+  const target = e.target as HTMLElement
+  if (target.closest('button, input, select, textarea, [role="button"]')) return
+  if (!target.closest('[data-tauri-drag-region]')) return
+  e.preventDefault()
+  const { getCurrentWindow } = await import('@tauri-apps/api/window')
+  await getCurrentWindow().startDragging()
+}
+
+/** 双击拖拽区 = 最大化切换（窗口惯例） */
+async function dragDouble(e: MouseEvent) {
+  const target = e.target as HTMLElement
+  if (target.closest('button, input, select, textarea, [role="button"]')) return
+  if (!target.closest('[data-tauri-drag-region]') || !isTauri()) return
+  const { getCurrentWindow } = await import('@tauri-apps/api/window')
+  await getCurrentWindow().toggleMaximize()
+}
+
 async function windowAction(action: 'minimize' | 'toggleMaximize' | 'close') {
   if (!isTauri()) return
   const { getCurrentWindow } = await import('@tauri-apps/api/window')
@@ -28,7 +52,14 @@ async function windowAction(action: 'minimize' | 'toggleMaximize' | 'close') {
 
 <template>
   <!-- macOS：交通灯左，搜索右，整体 overlay 于 44px 顶栏 -->
-  <header v-if="isMac" class="chrome mac" :style="{ height: `${chromeHeight}px` }" data-tauri-drag-region>
+  <header
+    v-if="isMac"
+    class="chrome mac"
+    :style="{ height: `${chromeHeight}px` }"
+    data-tauri-drag-region
+    @mousedown="dragStart"
+    @dblclick="dragDouble"
+  >
     <div class="lights" data-tauri-drag-region>
       <button class="light red" type="button" @click="windowAction('close')" />
       <button class="light yellow" type="button" @click="windowAction('minimize')" />
@@ -42,7 +73,14 @@ async function windowAction(action: 'minimize' | 'toggleMaximize' | 'close') {
   </header>
 
   <!-- Windows：左 ☰ + 应用名，中搜索，右三键（46×40 命中区） -->
-  <header v-else class="chrome win" :style="{ height: `${chromeHeight}px` }" data-tauri-drag-region>
+  <header
+    v-else
+    class="chrome win"
+    :style="{ height: `${chromeHeight}px` }"
+    data-tauri-drag-region
+    @mousedown="dragStart"
+    @dblclick="dragDouble"
+  >
     <button class="menu-btn" type="button">☰</button>
     <span class="app-name" data-tauri-drag-region>ConsoleKit</span>
     <div class="spacer" data-tauri-drag-region />

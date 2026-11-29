@@ -124,9 +124,15 @@ function tileColor(name: string): string {
         @click="goDomain(card.module.id)"
       />
       </template>
-      <button class="card settings-card" type="button" @click="router.push('/settings')">
-        <span class="card-title">设置</span>
-        <span class="card-foot">强调色 / 数据与备份 / 快捷键</span>
+      <button class="hub-card hub-settings" type="button" @click="router.push('/settings')">
+        <span class="hub-card-top">
+          <span class="hs-icon">⚙</span>
+          <span class="hub-card-title">设置</span>
+        </span>
+        <span class="hub-settings-foot">
+          <span>主题 · 强调色 · 数据与备份</span>
+          <span class="hs-state">{{ settings.ready ? '就绪' : '…' }}</span>
+        </span>
       </button>
     </div>
 
@@ -219,20 +225,35 @@ function tileColor(name: string): string {
   display: flex;
   gap: 16px;
 }
-.card.settings-card {
-  border: 1px dashed var(--ck-line-strong);
-  background: transparent;
-  box-shadow: none;
-  text-align: left;
+.hub-settings {
   font-family: var(--ck-font);
+  border: none;
+  text-align: left;
+  color: var(--ck-on-surface);
 }
-.card-title {
+.hub-card-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.hs-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  background: var(--ck-panel-sunken);
   font-size: 14px;
-  font-weight: 500;
 }
-.card-foot {
+.hub-settings-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
   font-size: 11px;
   color: var(--ck-on-surface-3);
+}
+.hs-state {
+  color: var(--ck-success);
 }
 .section-title {
   font-size: 12px;

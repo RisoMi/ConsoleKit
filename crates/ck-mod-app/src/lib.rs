@@ -249,7 +249,12 @@ impl AppHandle {
         if cfg!(target_os = "macos") {
             Command::new("open").arg("-R").arg(&path).spawn().ok();
         } else if cfg!(windows) {
-            Command::new("explorer").arg("/select,").arg(&path).spawn().ok();
+            // ⚠ explorer 的 /select 与路径必须在同一个参数里（逗号紧跟路径），
+            // 拆成两个参数时 /select 被忽略 → 打开的是错误目标（曾实机踩坑）
+            Command::new("explorer")
+                .arg(format!("/select,\"{}\"", path))
+                .spawn()
+                .ok();
         } else {
             let parent = std::path::Path::new(&path)
                 .parent()
