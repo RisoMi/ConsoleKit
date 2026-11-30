@@ -97,7 +97,7 @@ unsafe fn hicon_to_png(
     }
 
     // BGRA → RGBA；无 alpha 通道的位图补不透明
-    for px in buf.chunks_exact_mut(4) {
+    for px in buf.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
         if px[3] == 0 {
             px[3] = 255;
