@@ -204,6 +204,11 @@ export const useAppStore = defineStore('app', {
       await this.load()
     },
 
+    async groupRename(id: number, name: string) {
+      await ipc('app', 'group_rename', { id, name })
+      await this.load()
+    },
+
     async groupDelete(id: number) {
       await ipc('app', 'group_delete', { id })
       await this.load()

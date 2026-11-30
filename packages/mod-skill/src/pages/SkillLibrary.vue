@@ -146,14 +146,21 @@ const mgr = ref<'source' | 'category' | 'mark' | null>(null)
 /** 来源名称草稿（添加目录时可自定义显示名，留空取目录名） */
 const sourceNameDraft = ref('')
 /** S3 新建标记草稿（名称 + 颜色） */
-const markDraft = ref({ name: '', color: '#5B6B7C' })
+const markDraft = ref<{ id?: number; name: string; color: string }>({ name: '', color: '#5B6B7C' })
 const MARK_COLORS = ['#5B6B7C', '#D64545', '#DE8B2E', '#1F9D62', '#2C8FD6', '#7A63CF', '#C2477F']
 
 async function addMark() {
   const name = markDraft.value.name.trim()
   if (!name) return
-  await store.markSave({ name, color: markDraft.value.color })
+  const isEdit = markDraft.value.id !== undefined
+  await store.markSave({ ...(isEdit ? { id: markDraft.value.id } : {}), name, color: markDraft.value.color })
+  toasts.value?.pushToast({ tone: 'success', title: isEdit ? '标记已更新' : '标记已添加', subtitle: name })
   markDraft.value = { name: '', color: '#5B6B7C' }
+}
+
+/** 标记行内编辑：把已有标记填进顶部草稿 */
+function editMark(m: { id: number; name: string; color: string }) {
+  markDraft.value = { id: m.id, name: m.name, color: m.color }
 }
 
 /** 右键菜单里的标记勾选切换（作用于该技能全部安装点） */
@@ -189,6 +196,36 @@ async function addSourceDir() {
 async function removeSource(id: string, name: string) {
   await store.sourceDelete(id)
   toasts.value?.pushToast({ tone: 'info', title: '来源已移除', subtitle: name })
+}
+
+/** 来源行内编辑草稿 */
+const editingSource = ref<{ id: string; name: string; path: string } | null>(null)
+
+async function saveSourceEdit() {
+  const s = editingSource.value
+  if (!s) return
+  const name = s.name.trim()
+  const path = s.path.trim()
+  if (!name || !path) return
+  await store.sourceUpdate(s.id, name, path)
+  toasts.value?.pushToast({ tone: 'success', title: '来源已更新', subtitle: name })
+  editingSource.value = null
+}
+
+async function editSourcePickDir() {
+  const dir = await shellPickDir('选择技能目录')
+  if (dir && editingSource.value) editingSource.value.path = dir
+}
+
+/** 分类删除确认：技能回落到未分类 */
+const confirmCatDelete = ref<string | null>(null)
+
+async function confirmCatDeleteYes() {
+  const name = confirmCatDelete.value
+  confirmCatDelete.value = null
+  if (!name) return
+  await store.deleteCategory(name)
+  toasts.value?.pushToast({ tone: 'success', title: '分类已删除', subtitle: `「${name}」下的技能已回到未分类` })
 }
 
 async function doRenameCategory() {
@@ -682,6 +719,17 @@ watch(
       @cancel="confirmUninstall = null"
     />
 
+    <!-- 分类删除确认：技能回落到未分类 -->
+    <ConfirmDialog
+      :open="confirmCatDelete !== null"
+      :title="`删除分类「${confirmCatDelete ?? ''}」？`"
+      description="该分类下的技能不会被删除，它们将回到「未分类」。"
+      confirm-text="删除分类"
+      danger
+      @confirm="confirmCatDeleteYes"
+      @cancel="confirmCatDelete = null"
+    />
+
     <!-- G-01 ★★ 导入向导（两步；Esc 经抽屉层关闭） -->
     <Teleport to="body">
       <div v-if="wizard.open" class="scrim" @click.self="closeWizard">
@@ -804,10 +852,20 @@ watch(
           <!-- 来源 -->
           <template v-if="mgr === 'source'">
             <div v-for="src in store.sources" :key="src.id" class="mgr-row">
-              <span class="src-dot" :style="{ background: src.color ?? '#5B6B7C' }" />
-              <span class="mgr-name">{{ src.name }}</span>
-              <span class="mgr-path mono">{{ src.path }}</span>
-              <button class="mini danger" type="button" @click="removeSource(src.id, src.name)">移除</button>
+              <template v-if="editingSource && editingSource.id === src.id">
+                <input v-model="editingSource.name" class="mgr-input" type="text" placeholder="来源名称" />
+                <input v-model="editingSource.path" class="mgr-input" type="text" placeholder="目录路径" />
+                <button class="mini" type="button" title="选择目录" @click="editSourcePickDir">选择…</button>
+                <button class="mini" type="button" :disabled="!editingSource.name.trim() || !editingSource.path.trim()" @click="saveSourceEdit">保存</button>
+                <button class="mini" type="button" @click="editingSource = null">取消</button>
+              </template>
+              <template v-else>
+                <span class="src-dot" :style="{ background: src.color ?? '#5B6B7C' }" />
+                <span class="mgr-name">{{ src.name }}</span>
+                <span class="mgr-path mono">{{ src.path }}</span>
+                <button class="mini" type="button" @click="editingSource = { id: src.id, name: src.name, path: src.path }">编辑</button>
+                <button class="mini danger" type="button" @click="removeSource(src.id, src.name)">移除</button>
+              </template>
             </div>
             <div class="mgr-add-row">
               <input
@@ -833,6 +891,7 @@ watch(
                 <span class="mgr-name">{{ c.name }}</span>
                 <span class="mgr-count">{{ c.count }} 个</span>
                 <button class="mini" type="button" @click="renamingCat = { from: c.name, to: c.name }">重命名</button>
+                <button class="mini danger" type="button" title="删除分类（技能回到未分类）" @click="confirmCatDelete = c.name">删除</button>
               </template>
             </div>
             <div class="hint">分类来自技能元数据（meta.category），重命名会批量改写该分类下全部技能。</div>
@@ -854,14 +913,16 @@ watch(
                 />
               </div>
               <button class="btn primary" type="button" :disabled="!markDraft.name.trim()" @click="addMark">
-                添加
+                {{ markDraft.id !== undefined ? '保存' : '添加' }}
               </button>
+              <button v-if="markDraft.id !== undefined" class="mini" type="button" @click="markDraft = { name: '', color: '#5B6B7C' }">取消</button>
             </div>
 
             <div v-for="m in store.marks" :key="m.id" class="mgr-row">
               <span class="mark-dot" :style="{ background: m.color }" />
               <span class="mgr-name">{{ m.name }}</span>
               <span class="mgr-count">{{ m.count }} 个技能</span>
+              <button class="mini" type="button" @click="editMark(m)">编辑</button>
               <button class="mini danger" type="button" @click="store.markDelete(m.id)">删除</button>
             </div>
             <div v-if="store.marks.length === 0" class="hint">还没有自定义标记，在上方输入名称并选颜色添加。</div>

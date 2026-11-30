@@ -52,9 +52,25 @@ const newCatName = ref('')
 /** 删除分类确认（管理弹窗 ✕ 触发；删除后组内应用回到未分类） */
 const confirmCat = ref<{ id: number; name: string } | null>(null)
 
+/** 分类行内改名草稿（管理弹窗） */
+const renamingCat = ref<{ id: number; from: string; to: string } | null>(null)
+
 /** 分类成员计数（管理弹窗列表） */
 function catCount(id: number): number {
   return store.items.filter((it) => it.groupId === id).length
+}
+
+async function doRenameCategory() {
+  const r = renamingCat.value
+  if (!r) return
+  const to = r.to.trim()
+  if (!to || to === r.from) {
+    renamingCat.value = null
+    return
+  }
+  await store.groupRename(r.id, to)
+  toasts.value?.pushToast({ tone: 'success', title: '分类已改名', subtitle: `${r.from} → ${to}` })
+  renamingCat.value = null
 }
 
 async function createCategory() {
@@ -773,16 +789,36 @@ function onAssignChange() {
           <!-- 分类列表：名称 + 成员数 + ✕ -->
           <div class="cat-list">
             <div v-for="g in store.groups" :key="g.id" class="cat-mgr-row">
-              <span class="cat-mgr-name">{{ g.name }}</span>
-              <span class="cat-mgr-count">{{ catCount(g.id) }} 个应用</span>
-              <button
-                class="cat-del"
-                type="button"
-                title="删除分类"
-                @click="confirmCat = { id: g.id, name: g.name }"
-              >
-                ✕
-              </button>
+              <template v-if="renamingCat && renamingCat.id === g.id">
+                <input
+                  v-model="renamingCat.to"
+                  class="mgr-input"
+                  type="text"
+                  @keydown.enter="doRenameCategory"
+                />
+                <button class="mini" type="button" @click="doRenameCategory">保存</button>
+                <button class="mini" type="button" @click="renamingCat = null">取消</button>
+              </template>
+              <template v-else>
+                <span class="cat-mgr-name">{{ g.name }}</span>
+                <span class="cat-mgr-count">{{ catCount(g.id) }} 个应用</span>
+                <button
+                  class="mini"
+                  type="button"
+                  title="重命名分类"
+                  @click="renamingCat = { id: g.id, from: g.name, to: g.name }"
+                >
+                  改名
+                </button>
+                <button
+                  class="cat-del"
+                  type="button"
+                  title="删除分类"
+                  @click="confirmCat = { id: g.id, name: g.name }"
+                >
+                  ✕
+                </button>
+              </template>
             </div>
             <div v-if="store.groups.length === 0" class="cat-empty">还没有分类，在上方输入名称添加。</div>
           </div>
@@ -1249,6 +1285,19 @@ function onAssignChange() {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.mgr-input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  border: 1px solid var(--ck-line-strong);
+  border-radius: var(--ck-radius-s);
+  background: var(--ck-panel);
+  color: var(--ck-on-surface);
+  padding: 0 8px;
+  font-size: 12px;
+  font-family: var(--ck-font);
+  outline: none;
 }
 .cat-mgr-count {
   font-size: 11px;

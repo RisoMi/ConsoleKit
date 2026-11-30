@@ -365,10 +365,24 @@ export const useSkillStore = defineStore('skill', {
       await this.load()
     },
 
+    /** 删除分类：把该分类下全部技能回落到「未分类」（分类来自元数据，无独立记录） */
+    async deleteCategory(name: string) {
+      if (DEMO) return
+      await ipc('skill', 'set_category', { ids: [], from: name, category: '未分类' })
+      await this.load()
+    },
+
     /** 来源管理：添加目录 */
     async sourceAdd(name: string, path: string) {
       if (DEMO) return
       await ipc('skill', 'source_add', { name, path })
+      await this.load()
+    },
+
+    /** 来源管理：改名/改路径（后端 source_add 带 id 即更新） */
+    async sourceUpdate(id: string, name: string, path: string) {
+      if (DEMO) return
+      await ipc('skill', 'source_add', { id, name, path })
       await this.load()
     },
 

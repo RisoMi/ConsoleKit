@@ -658,6 +658,20 @@ impl AppHandle {
         })
     }
 
+    /// 分类改名（A-01 分类管理：增/删/改闭环；只改名称，成员归属不变）
+    fn group_rename(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let id = args
+            .get("id")
+            .and_then(|v| v.as_i64())
+            .ok_or_else(|| KernelError::Module("group_rename: missing id".into()))?;
+        let name = str_arg(args, "name")?;
+        self.db.with_conn(|conn| {
+            conn.execute("UPDATE app_groups SET name=?1 WHERE id=?2", rusqlite::params![name, id])
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            Ok(serde_json::json!({ "renamed": id, "name": name }))
+        })
+    }
+
     fn group_delete(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
         let id = args
             .get("id")
@@ -957,6 +971,10 @@ impl DomainModule for AppModule {
             wrap("group_create", {
                 let m = self.handle.clone();
                 move |args| m.group_create(&args)
+            }),
+            wrap("group_rename", {
+                let m = self.handle.clone();
+                move |args| m.group_rename(&args)
             }),
             wrap("group_delete", {
                 let m = self.handle.clone();

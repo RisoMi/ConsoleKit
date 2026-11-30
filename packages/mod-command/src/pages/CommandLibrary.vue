@@ -5,7 +5,7 @@
  */
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { PageHeader, FilterBar } from '@ck/ui'
+import { PageHeader, FilterBar, ConfirmDialog } from '@ck/ui'
 import { useCommandStore } from '../store'
 import type { CommandRow } from '../store'
 
@@ -19,6 +19,16 @@ const activeCategory = ref<string>('全部')
 const query = ref('')
 const selectedId = ref<number | null>(null)
 const editing = ref(false)
+/** 命令删除确认（C-01 inspector） */
+const confirmDelete = ref<number | null>(null)
+
+async function confirmDeleteYes() {
+  const id = confirmDelete.value
+  confirmDelete.value = null
+  if (id === null) return
+  await store.remove(id)
+  if (selectedId.value === id) selectedId.value = null
+}
 /** 多选态（brief C-01：多选批量执行 + 拓扑排序；A-03 范式：底部操作条跟随内容区宽度） */
 const selecting = ref(false)
 const failFast = ref(true)
@@ -432,6 +442,7 @@ function fmtTime(ms: number | null): string {
             <span class="badge">{{ selected.category || '未分类' }}</span>
             <span class="spacer" />
             <button class="link" type="button" @click="openEditor(selected)">编辑命令</button>
+            <button class="link danger" type="button" @click="confirmDelete = selected.id">删除</button>
           </div>
           <pre class="body mono">{{ selected.body }}</pre>
           <div class="meta">
@@ -539,6 +550,17 @@ function fmtTime(ms: number | null): string {
         </div>
       </div>
     </Teleport>
+
+    <!-- 命令删除确认 -->
+    <ConfirmDialog
+      :open="confirmDelete !== null"
+      :title="`删除命令「${store.items.find((c) => c.id === confirmDelete)?.name ?? ''}」？`"
+      description="该命令记录将被移除，不影响系统上的任何文件。"
+      confirm-text="删除"
+      danger
+      @confirm="confirmDeleteYes"
+      @cancel="confirmDelete = null"
+    />
   </div>
 </template>
 
@@ -673,6 +695,9 @@ function fmtTime(ms: number | null): string {
   color: var(--ck-accent);
   font-size: 11px;
   cursor: pointer;
+}
+.link.danger {
+  color: var(--ck-danger);
 }
 .spacer,
 .spacer2 {
