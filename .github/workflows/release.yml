@@ -48,6 +48,29 @@ jobs:
       - name: Build Tauri app (Windows installers)
         run: pnpm --filter @ck/desktop tauri build
 
+      - name: Build portable exe (data next to executable)
+        shell: bash
+        run: |
+          pnpm --filter @ck/desktop tauri build --no-bundle --config '{ "app": { "appDirectoriesOverride": "./app-data" } }'
+
+      - name: Package portable zip
+        shell: pwsh
+        run: |
+          $dir = "target/release/bundle/portable"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Copy-Item "target/release/consolekit.exe" "$dir/ConsoleKit.exe" -Force
+          $readme = @(
+            "ConsoleKit 便携版",
+            "",
+            "1. 解压到任意可写目录后运行 ConsoleKit.exe。",
+            "2. 应用数据保存在同目录 app-data 文件夹，可随文件夹一起带走。",
+            "3. 依赖系统 WebView2 Runtime（Windows 11 自带；Win10 需自行安装）。"
+          )
+          $readme | Set-Content "$dir/README.txt" -Encoding utf8
+          $ver = $env:TAG.TrimStart('v')
+          $zip = Join-Path $dir ("ConsoleKit_{0}_x64-portable.zip" -f $ver)
+          Compress-Archive -Path "$dir/ConsoleKit.exe", "$dir/README.txt" -DestinationPath $zip -Force
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -57,5 +80,6 @@ jobs:
           files: |
             target/release/bundle/msi/*.msi
             target/release/bundle/nsis/*.exe
+            target/release/bundle/portable/*-portable.zip
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
