@@ -9,6 +9,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { PageHeader, FilterBar, ConfirmDialog, ToastStack, Skeleton } from '@ck/ui'
 import { escStack, onDragDrop, shellPickFile } from '@ck/kernel'
 import { useAppStore } from '../store'
+import { useLongPress } from '../longPress'
 import type { AppRow } from '../store'
 
 const router = useRouter()
@@ -203,6 +204,7 @@ onMounted(async () => {
 onUnmounted(() => {
   unlistenDrop?.()
   unlistenDrop = null
+  press.cancel()
 })
 
 // ---------------- 图标 / 列表视图共用筛选 ----------------
@@ -291,16 +293,32 @@ function letterColor(name: string): string {
 
 /** 列表视图状态点：24h 内用过 = 绿，否则灰 */
 // ---------------- 拖拽归类 / 排序（Pointer Events 统一手势） ----------------
-// 说明：HTML5 DnD 与长按多选在 WebView2 里冲突——按住 450ms 后卡片被切成多选态
-// （draggable=false）导致拖拽失效。改用 pointer 手势：按下即捕获指针，移动超阈值
-// 判拖拽（显示跟随浮层 + elementFromPoint 命中分类卡），不动超时判长按多选，互斥。
-const DRAG_THRESHOLD = 6 // px，超过即判定为拖拽（与长按区分）
-const dragId = ref<number | null>(null)
+// 时序照搬原版 app-mgr：按住不动 450ms → 编辑模式；一动就取消长按 → 拖拽排序/归类。
+// 两条手势互斥，但编辑模式下仍可拖（拖已选中的卡 = 整批一起走，与原版一致）。
+const DRAG_THRESHOLD = 6 // px，径向位移超过即判定为拖拽
+const LONG_PRESS_MS = 450
+const LONG_PRESS_TOLERANCE = 8 // px，单轴位移超过即取消长按（原版同值）
+/** 本次拖拽携带的 id 集合：编辑模式拖已选卡 = 整批，否则只有一张 */
+const dragIds = ref<number[]>([])
 const dropPill = ref<string | null>(null)
 const dropCardId = ref<number | null>(null)
 const dragGhost = ref<{ x: number; y: number; name: string; color: string } | null>(null)
 let pointerDragging = false
 let dragPointerId: number | null = null
+let dragOrigin: { x: number; y: number } | null = null
+let pressItem: AppRow | null = null
+/** 拖拽收尾的 click 要吞掉；长按收尾的 click 由 press.consumeClick() 吞 */
+let suppressClick = false
+
+/** 长按手势：复用原版 app-mgr 的时序（450ms / 8px 容差 / 吞尾随 click 与双击） */
+const press = useLongPress(
+  () => {
+    if (!pressItem || drawerOpen.value) return
+    // 已在编辑模式时不重置选中集（原版 store.enterEdit 也是幂等的）
+    store.enterSelecting(pressItem.id)
+  },
+  { ms: LONG_PRESS_MS, tolerance: LONG_PRESS_TOLERANCE }
+)
 
 /** 分类卡片配色调色板（纯色占位，按序取色；白字在明暗主题下都可读） */
 const CAT_COLORS = [
@@ -327,48 +345,48 @@ function hitTest(x: number, y: number): { catKey: string | null; cardId: number 
 
 /** 按下即捕获指针：即便光标移出卡片（分类区/另一张卡）也能持续收到 move/up */
 function onCardPointerDown(e: PointerEvent, it: AppRow) {
-  if (store.selecting || drawerOpen.value || e.button !== 0) return
+  if (drawerOpen.value || e.button !== 0) return
   suppressClick = false
-  pressStart = { x: e.clientX, y: e.clientY }
+  press.onPointerDown(e)
   pressItem = it
+  dragOrigin = { x: e.clientX, y: e.clientY }
   pointerDragging = false
   dragPointerId = e.pointerId
+  dragIds.value = []
   try {
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
   } catch {
     /* 捕获失败也不影响：move/up 仍会派发到命中的元素 */
   }
-  pressTimer = window.setTimeout(() => {
-    // 不动超时 → 多选态（拖拽已超阈值时 pressStart 会被清空，不会走到这）
-    if (pointerDragging) return
-    suppressClick = true
-    pressItem = null
-    store.enterSelecting(it.id)
-  }, LONG_PRESS_MS)
 }
 
-/** 移动：超阈值判拖拽，更新浮层与命中高亮；否则继续长按倒计时 */
+/** 移动：越过阈值 → 撤掉长按并进入拖拽；否则长按倒计时继续走 */
 function onCardPointerMove(e: PointerEvent) {
   if (dragPointerId !== null && e.pointerId !== dragPointerId) return
+  // 单轴超容差时原版长按自己就取消；已触发的长按不会被这里撤销
+  press.onPointerMove(e)
   if (pointerDragging) {
     if (dragGhost.value) {
       dragGhost.value = { ...dragGhost.value, x: e.clientX, y: e.clientY }
     }
     const hit = hitTest(e.clientX, e.clientY)
     dropPill.value = hit.catKey
-    // 拖到另一张卡（dragId 之外）→ 高亮为排序目标
-    dropCardId.value = hit.cardId !== null && hit.cardId !== dragId.value ? hit.cardId : null
+    // 拖到本次没在动的卡上 → 高亮为排序目标（拖一整批时不会落到自己身上）
+    dropCardId.value = hit.cardId !== null && !dragIds.value.includes(hit.cardId) ? hit.cardId : null
     return
   }
-  if (!pressStart) return
-  const dx = e.clientX - pressStart.x
-  const dy = e.clientY - pressStart.y
+  if (!dragOrigin || !pressItem) return
+  const dx = e.clientX - dragOrigin.x
+  const dy = e.clientY - dragOrigin.y
   if (dx * dx + dy * dy <= DRAG_THRESHOLD * DRAG_THRESHOLD) return
-  // 越过阈值 → 取消长按，进入拖拽
-  cancelLongPress()
+  // 越过阈值 → 取消长按，进入拖拽（先撤定时器，别让按住不动的编辑模式再冒出来）
+  press.cancel()
   pointerDragging = true
-  dragId.value = pressItem?.id ?? null
-  const name = pressItem?.name ?? ''
+  dragIds.value =
+    store.selecting && store.selected.length > 1 && store.selected.includes(pressItem.id)
+      ? [...store.selected]
+      : [pressItem.id]
+  const name = pressItem.name
   dragGhost.value = { x: e.clientX, y: e.clientY, name, color: letterColor(name) }
   const hit = hitTest(e.clientX, e.clientY)
   dropPill.value = hit.catKey
@@ -378,41 +396,44 @@ function onCardPointerMove(e: PointerEvent) {
 /** 松手：优先归类到分类卡；否则若落在另一张卡上则排序；都没有则当普通点击处理 */
 function onCardPointerUp(e: PointerEvent) {
   if (dragPointerId !== null && e.pointerId !== dragPointerId) return
+  press.cancel() // 保留 fired 标记，尾随 click 由 consumeClick 吞掉
   try {
     (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId)
   } catch {
     /* noop */
   }
-  cancelLongPress()
   const wasDragging = pointerDragging
-  const id = dragId.value
   const catKey = dropPill.value
   const targetId = dropCardId.value
+  const ids = dragIds.value
   pointerDragging = false
   dragPointerId = null
-  dragId.value = null
+  dragOrigin = null
+  dragIds.value = []
   dropPill.value = null
   dropCardId.value = null
   dragGhost.value = null
   pressItem = null
-  if (!wasDragging || id === null) return
+  if (!wasDragging) return
   suppressClick = true // 吞掉拖拽后紧随的 click
   if (catKey) {
-    if (catKey === '收藏') void store.setFavorite(id, true)
-    else if (catKey === '未分类') void store.groupAssign([id], null)
-    else void store.groupAssign([id], Number(catKey))
+    if (catKey === '收藏') for (const id of ids) void store.setFavorite(id, true)
+    else if (catKey === '未分类') void store.groupAssign(ids, null)
+    else void store.groupAssign(ids, Number(catKey))
   } else if (targetId !== null) {
-    reorder(id, targetId)
+    reorder(ids, targetId)
   }
 }
 
-function reorder(drag: number, target: number) {
-  const ids = store.items.map((i) => i.id)
-  const from = ids.indexOf(drag)
-  const to = ids.indexOf(target)
-  if (from < 0 || to < 0 || from === to) return
-  ids.splice(to, 0, ids.splice(from, 1)[0])
-  void store.setOrder(ids)
+/** 把 moving 里的 id 按现有顺序整体插到 target 前面 */
+function reorder(moving: number[], target: number) {
+  if (!moving.length || moving.includes(target)) return
+  const movingSet = new Set(moving)
+  const order = store.items.map((i) => i.id).filter((id) => !movingSet.has(id))
+  const to = order.indexOf(target)
+  if (to < 0) return
+  order.splice(to, 0, ...moving)
+  void store.setOrder(order)
 }
 
 /** F-02 右键菜单（应用卡）：启动 / 分类▸ / 定位 / 编辑 / 删除 */
@@ -457,26 +478,10 @@ async function ctxAssignTo(groupId: number | null) {
 }
 
 // ---------------- A-03 多选（长按 450ms 进入；brief 手感参数） ----------------
-const LONG_PRESS_MS = 450
-let pressTimer: number | null = null
-let pressStart: { x: number; y: number } | null = null
-/** 长按触发后要吞掉紧随的 click（否则会再切换选中） */
-let suppressClick = false
-
-/** 长按逻辑已并入 onCardPointerDown / onCardPointerMove / onCardPointerUp；此处保留变量定义与清理 */
-let pressItem: AppRow | null = null
-
-function cancelLongPress() {
-  pressStart = null
-  pressItem = null
-  if (pressTimer !== null) {
-    clearTimeout(pressTimer)
-    pressTimer = null
-  }
-}
-
 function onCardClick(it: AppRow) {
-  if (suppressClick) {
+  // 长按收尾的那次 click 属于「进编辑模式」，不能顺手把这张卡又切换一次
+  const eaten = press.consumeClick()
+  if (suppressClick || eaten) {
     suppressClick = false
     return
   }
@@ -484,8 +489,14 @@ function onCardClick(it: AppRow) {
     store.toggleSelect(it.id)
     return
   }
-  // 单选态单击不动作（启动靠双击 / 右键菜单后续接）
+  // 单选态单击不动作（启动靠双击 / 右键菜单）
   void it
+}
+
+/** 双击启动：长按刚触发时那一下不算双击（同原版 ItemCard 的 hasFired 拦截） */
+function onCardDblClick(it: AppRow) {
+  if (store.selecting || press.hasFired()) return
+  void store.launch(it.id)
 }
 
 /** Esc 逐层退出：多选态入栈（brief §7：多选态在右键菜单之后、清空搜索之前） */
@@ -641,7 +652,7 @@ function onAssignChange() {
         @pointerup="onCardPointerUp"
         @pointercancel="onCardPointerUp"
         @click="onCardClick(it)"
-        @dblclick="!store.selecting && store.launch(it.id)"
+        @dblclick="onCardDblClick(it)"
         @contextmenu.prevent="!store.selecting && openCtxMenu($event, it)"
       >
         <span class="checkbox" :class="{ on: store.selected.includes(it.id) }" v-if="store.selecting" />

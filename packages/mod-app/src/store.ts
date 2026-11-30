@@ -221,7 +221,9 @@ export const useAppStore = defineStore('app', {
 
     // ---------------- A-03 多选 ----------------
 
+    /** 幂等（同原版 store.enterEdit）：已在编辑模式时不得重置选中集 */
     enterSelecting(firstId?: number) {
+      if (this.selecting) return
       this.selecting = true
       this.selected = firstId !== undefined ? [firstId] : []
     },
