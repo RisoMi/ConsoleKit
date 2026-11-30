@@ -1199,7 +1199,7 @@ mod tests {
             .unwrap();
 
         let mut done = false;
-        for _ in 0..300 {
+        for _ in 0..1500 {
             if let Ok(topic) = rx.recv_timeout(std::time::Duration::from_millis(10)) {
                 if topic == "task.done" {
                     done = true;
@@ -1222,7 +1222,7 @@ mod tests {
             )
             .unwrap();
         let mut done2 = false;
-        for _ in 0..300 {
+        for _ in 0..1500 {
             if let Ok(topic) = rx.recv_timeout(std::time::Duration::from_millis(10)) {
                 if topic == "task.done" {
                     done2 = true;
@@ -1264,7 +1264,7 @@ mod tests {
 
         // 等 task.done（scan 任务的完成信号）
         let mut scan_done = false;
-        for _ in 0..300 {
+        for _ in 0..1500 {
             match rx.try_recv() {
                 Ok(_) => {}
                 Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),

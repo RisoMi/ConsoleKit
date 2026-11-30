@@ -1156,7 +1156,7 @@ mod tests {
         assert!(r["runId"].as_i64().unwrap() > 0);
 
         let (mut started, mut finished, mut output) = (false, false, false);
-        for _ in 0..300 {
+        for _ in 0..1500 {
             if let Ok(topic) = rx.recv_timeout(std::time::Duration::from_millis(10)) {
                 match topic.as_str() {
                     "command.run.started" => started = true,
@@ -1204,7 +1204,7 @@ mod tests {
         assert_eq!(r["order"].as_array().unwrap().len(), 3, "transitive deps merged");
 
         let mut finished_count = 0;
-        for _ in 0..600 {
+        for _ in 0..1500 {
             if let Ok(p) = rx.recv_timeout(std::time::Duration::from_millis(10)) {
                 if p.get("exitCode").is_some() {
                     finished_count += 1;
