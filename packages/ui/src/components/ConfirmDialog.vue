@@ -47,7 +47,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onDlgKey))
           <span class="hint">Enter 确认 · Esc 取消</span>
           <div class="buttons">
             <button class="btn ghost" type="button" @click="emit('cancel')">取消</button>
-            <button class="btn" :class="{ danger }" type="button" @click="emit('confirm')">
+            <button class="btn" :class="danger ? 'danger' : 'primary'" type="button" @click="emit('confirm')">
               {{ confirmText ?? '确认' }}
             </button>
           </div>
@@ -138,26 +138,5 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onDlgKey))
 .buttons {
   display: flex;
   gap: 8px;
-}
-.btn {
-  height: 32px;
-  padding: 0 16px;
-  border: none;
-  border-radius: var(--ck-radius-m);
-  background: var(--ck-accent);
-  color: #fff;
-  font-size: 12px;
-  font-family: var(--ck-font);
-  font-weight: 500;
-  cursor: pointer;
-}
-.btn.ghost {
-  background: var(--ck-panel-sunken);
-  border: 1px solid var(--ck-line);
-  color: var(--ck-on-surface-2);
-  font-weight: 400;
-}
-.btn.danger {
-  background: var(--ck-danger);
 }
 </style>

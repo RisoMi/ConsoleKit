@@ -321,13 +321,13 @@ function fmtTime(ms: number | null): string {
           </span>
           <button
             v-if="store.isRunning(it.id)"
-            class="btn stop"
+            class="btn icon sm danger"
             type="button"
             @click.stop="store.stop(it.id)"
           >
             ■
           </button>
-          <button v-else class="btn run" type="button" @click.stop="store.run(it)">▶</button>
+          <button v-else class="btn icon sm" type="button" @click.stop="store.run(it)">▶</button>
         </div>
 
         <!-- 批量执行底部操作条（brief A-03 范式：跟随内容区宽度，不写死偏移） -->
@@ -648,43 +648,6 @@ function fmtTime(ms: number | null): string {
 .dot.failed {
   background: var(--ck-danger);
 }
-.btn {
-  border: none;
-  border-radius: var(--ck-radius-m);
-  cursor: pointer;
-  font-family: var(--ck-font);
-}
-.btn.run,
-.btn.stop {
-  width: 26px;
-  height: 26px;
-  font-size: 10px;
-  flex: none;
-  background: var(--ck-panel-sunken);
-  color: var(--ck-on-surface-2);
-}
-.btn.stop {
-  background: var(--ck-danger-soft);
-  color: var(--ck-danger);
-}
-.btn.ghost,
-.btn.primary {
-  height: 32px;
-  padding: 0 14px;
-  font-size: 12px;
-}
-.btn.primary {
-  background: var(--ck-accent);
-  color: #fff;
-}
-.btn.primary.wide {
-  flex: 1;
-}
-.btn.ghost {
-  background: var(--ck-panel-sunken);
-  border: 1px solid var(--ck-line);
-  color: var(--ck-on-surface-2);
-}
 .insp-head {
   display: flex;
   align-items: center;
@@ -903,10 +866,6 @@ function fmtTime(ms: number | null): string {
 }
 .chain-progress.done {
   color: var(--ck-on-surface-3);
-}
-.btn:disabled {
-  opacity: 0.5;
-  cursor: default;
 }
 /* 管理弹窗 */
 .scrim {

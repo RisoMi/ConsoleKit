@@ -81,7 +81,11 @@ async function windowAction(action: 'minimize' | 'toggleMaximize' | 'close') {
     @mousedown="dragStart"
     @dblclick="dragDouble"
   >
-    <button class="menu-btn" type="button">☰</button>
+    <button class="menu-btn" type="button" title="菜单">
+      <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" />
+      </svg>
+    </button>
     <span class="app-name" data-tauri-drag-region>ConsoleKit</span>
     <div class="spacer" data-tauri-drag-region />
     <div class="search win-search" role="button" @click="paletteState.open = true">
@@ -89,9 +93,21 @@ async function windowAction(action: 'minimize' | 'toggleMaximize' | 'close') {
       <span class="hotkey" data-tauri-drag-region>{{ searchHotkey }}</span>
     </div>
     <div class="win-controls">
-      <button class="win-btn" type="button" @click="windowAction('minimize')">─</button>
-      <button class="win-btn" type="button" @click="windowAction('toggleMaximize')">□</button>
-      <button class="win-btn close" type="button" @click="windowAction('close')">✕</button>
+      <button class="win-btn" type="button" title="最小化" @click="windowAction('minimize')">
+        <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3.5 8h9" />
+        </svg>
+      </button>
+      <button class="win-btn" type="button" title="最大化" @click="windowAction('toggleMaximize')">
+        <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3.7" y="3.7" width="8.6" height="8.6" rx="1" />
+        </svg>
+      </button>
+      <button class="win-btn close" type="button" title="关闭" @click="windowAction('close')">
+        <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 4l8 8M12 4l-8 8" />
+        </svg>
+      </button>
     </div>
   </header>
 </template>
@@ -141,13 +157,15 @@ async function windowAction(action: 'minimize' | 'toggleMaximize' | 'close') {
   color: var(--ck-on-surface);
 }
 .menu-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
   width: 32px;
   height: 28px;
   border: none;
   background: transparent;
   border-radius: 6px;
   color: var(--ck-on-surface-2);
-  font-size: 13px;
   cursor: pointer;
 }
 .menu-btn:hover {
@@ -185,15 +203,16 @@ async function windowAction(action: 'minimize' | 'toggleMaximize' | 'close') {
 .win-controls {
   display: flex;
   height: 100%;
-  margin-left: 8px;
 }
 .win-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
   width: 46px;
   height: 100%;
   border: none;
   background: transparent;
   color: var(--ck-on-surface-2);
-  font-size: 11px;
   cursor: pointer;
 }
 .win-btn:hover {

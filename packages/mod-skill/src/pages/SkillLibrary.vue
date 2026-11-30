@@ -1393,16 +1393,6 @@ watch(
   font-size: 11px;
   color: var(--ck-on-surface-3);
 }
-.mini {
-  height: 22px;
-  padding: 0 10px;
-  border: 1px solid var(--ck-line);
-  border-radius: var(--ck-radius-s);
-  background: var(--ck-panel-sunken);
-  color: var(--ck-on-surface-2);
-  font-size: 11px;
-  cursor: pointer;
-}
 .mini.sync {
   opacity: 0;
 }
@@ -1505,27 +1495,6 @@ watch(
   display: flex;
   gap: 8px;
   margin-top: 6px;
-}
-.btn {
-  height: 32px;
-  padding: 0 14px;
-  border: none;
-  border-radius: var(--ck-radius-m);
-  font-size: 12px;
-  cursor: pointer;
-  font-family: var(--ck-font);
-}
-.btn.primary {
-  background: var(--ck-accent);
-  color: #fff;
-}
-.btn.primary.wide {
-  flex: 1;
-}
-.btn.ghost {
-  background: var(--ck-panel-sunken);
-  border: 1px solid var(--ck-line);
-  color: var(--ck-on-surface-2);
 }
 .file-tabs {
   display: flex;

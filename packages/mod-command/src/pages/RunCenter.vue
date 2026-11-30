@@ -216,24 +216,6 @@ function fmtTime(ms: number | null): string {
   justify-content: flex-end;
   gap: 8px;
 }
-.btn {
-  height: 26px;
-  padding: 0 12px;
-  border: none;
-  border-radius: var(--ck-radius-m);
-  font-size: 11px;
-  cursor: pointer;
-  font-family: var(--ck-font);
-}
-.btn.ghost {
-  background: var(--ck-panel-sunken);
-  color: var(--ck-on-surface-2);
-}
-.btn.danger {
-  background: var(--ck-danger-soft);
-  color: var(--ck-danger);
-  font-weight: 500;
-}
 .history {
   border-radius: var(--ck-radius-l);
   background: var(--ck-panel);

@@ -17,7 +17,7 @@ const emit = defineEmits<{ search: [value: string] }>()
     <div class="right">
       <slot name="right" />
       <div class="search">
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <svg class="ico" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
           <circle cx="7" cy="7" r="4.2" stroke="currentColor" stroke-width="1.4" />
           <path d="M10.2 10.2 13.2 13.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
         </svg>

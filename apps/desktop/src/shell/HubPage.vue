@@ -358,16 +358,6 @@ function tileColor(name: string): string {
   color: var(--ck-danger);
   font-size: 11px;
 }
-.mini {
-  height: 22px;
-  padding: 0 10px;
-  border: 1px solid var(--ck-line);
-  border-radius: var(--ck-radius-s);
-  background: var(--ck-panel-sunken);
-  color: var(--ck-danger);
-  font-size: 11px;
-  cursor: pointer;
-}
 .link {
   border: none;
   background: none;

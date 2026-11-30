@@ -4,6 +4,7 @@ import App from './App.vue'
 import { buildRouter } from './router'
 import { registry } from './registry'
 import '@ck/ui/tokens.css'
+import '@ck/ui/controls.css'
 
 const app = createApp(App)
 const pinia = createPinia()

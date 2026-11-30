@@ -990,16 +990,6 @@ function onAssignChange() {
 .star.on {
   color: #de8b2e;
 }
-.mini {
-  height: 20px;
-  padding: 0 8px;
-  border: 1px solid var(--ck-line);
-  border-radius: var(--ck-radius-s);
-  background: var(--ck-panel-sunken);
-  color: var(--ck-on-surface-2);
-  font-size: 10px;
-  cursor: pointer;
-}
 .mini.danger {
   color: var(--ck-danger);
 }
@@ -1079,10 +1069,6 @@ function onAssignChange() {
 .spacer3 {
   flex: 1;
 }
-.mini:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
 /* F-02 右键菜单 */
 .ctx-scrim {
   position: fixed;
@@ -1156,7 +1142,7 @@ function onAssignChange() {
   border-radius: var(--ck-radius-s);
   background: transparent;
   color: var(--ck-on-surface-3);
-  font-size: 11px;
+  font-size: var(--ck-icon-s);
   cursor: pointer;
 }
 .cat-del:hover {
@@ -1538,28 +1524,5 @@ function onAssignChange() {
 .drawer-foot {
   display: flex;
   gap: 8px;
-}
-.btn {
-  height: 32px;
-  padding: 0 14px;
-  border: none;
-  border-radius: var(--ck-radius-m);
-  font-size: 12px;
-  cursor: pointer;
-  font-family: var(--ck-font);
-}
-.btn.primary {
-  background: var(--ck-accent);
-  color: #fff;
-}
-.btn.ghost {
-  background: var(--ck-panel-sunken);
-  border: 1px solid var(--ck-line);
-  color: var(--ck-on-surface-2);
-}
-.btn.danger {
-  background: var(--ck-danger-soft);
-  color: var(--ck-danger);
-  font-weight: 500;
 }
 </style>

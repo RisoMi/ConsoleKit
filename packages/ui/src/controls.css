@@ -1,0 +1,144 @@
+/**
+ * 全局控件样式 —— 全软件唯一按钮体系（方案 §1：唯一样式方案）
+ * 必须在 tokens.css 之后引入。所有页面/组件共用这一类，禁止再各自定义 .btn。
+ * 用 :where() 包裹选择器，保证特异性为 0，页面 scoped 样式可按需微调但不应覆盖尺寸。
+ */
+
+/* ---------- 按钮基础 ---------- */
+:where(button.btn) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: var(--ck-radius-m);
+  background: var(--ck-panel-sunken);
+  color: var(--ck-on-surface-2);
+  font-size: 12px;
+  font-family: var(--ck-font);
+  font-weight: 400;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  box-sizing: border-box;
+  flex: none;
+  transition: background var(--ck-dur) var(--ck-ease), color var(--ck-dur) var(--ck-ease),
+    border-color var(--ck-dur) var(--ck-ease);
+}
+:where(button.btn:hover:not(:disabled)) {
+  background: var(--ck-line-strong);
+}
+:where(button.btn:disabled) {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 语义变体：primary（主操作）/ ghost（次操作）/ danger（危险） */
+:where(button.btn.primary) {
+  background: var(--ck-accent);
+  border-color: var(--ck-accent);
+  color: #fff;
+  font-weight: 500;
+}
+:where(button.btn.primary:hover:not(:disabled)) {
+  background: var(--ck-accent-hover);
+  border-color: var(--ck-accent-hover);
+}
+:where(button.btn.ghost) {
+  background: var(--ck-panel-sunken);
+  border-color: var(--ck-line);
+  color: var(--ck-on-surface-2);
+}
+:where(button.btn.danger) {
+  background: var(--ck-danger-soft);
+  border-color: transparent;
+  color: var(--ck-danger);
+  font-weight: 500;
+}
+:where(button.btn.danger:hover:not(:disabled)) {
+  background: var(--ck-danger);
+  color: #fff;
+}
+:where(button.btn.active) {
+  border-color: var(--ck-accent);
+  color: var(--ck-accent);
+}
+
+/* 尺寸变体：wide（撑满）/ sm（紧凑）/ icon（方形图标按钮） */
+:where(button.btn.wide) {
+  flex: 1;
+}
+:where(button.btn.sm) {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 11px;
+}
+:where(button.btn.icon) {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+}
+:where(button.btn.icon.sm) {
+  width: 26px;
+  height: 26px;
+}
+
+/* mini：弹窗/列表内的紧凑按钮（历史 class，全软件统一尺寸） */
+:where(button.mini) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 10px;
+  border: 1px solid var(--ck-line);
+  border-radius: var(--ck-radius-s);
+  background: var(--ck-panel-sunken);
+  color: var(--ck-on-surface-2);
+  font-size: 11px;
+  font-family: var(--ck-font);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  flex: none;
+}
+:where(button.mini:hover:not(:disabled)) {
+  background: var(--ck-line-strong);
+}
+:where(button.mini.danger) {
+  color: var(--ck-danger);
+}
+:where(button.mini:disabled) {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 图标尺寸令牌 + 统一字形图标容器（ replaces 各处 10/11/13/14px 混用 ） */
+:root {
+  --ck-icon-xs: 10px;
+  --ck-icon-s: 12px;
+  --ck-icon-m: 14px;
+  --ck-icon-l: 16px;
+}
+:where(.ico) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: var(--ck-icon-m);
+  height: var(--ck-icon-m);
+  font-size: var(--ck-icon-m);
+  font-style: normal;
+  line-height: 1;
+}
+:where(.ico.sm) {
+  width: var(--ck-icon-s);
+  height: var(--ck-icon-s);
+  font-size: var(--ck-icon-s);
+}
+:where(.ico.lg) {
+  width: var(--ck-icon-l);
+  height: var(--ck-icon-l);
+  font-size: var(--ck-icon-l);
+}

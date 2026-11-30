@@ -59,7 +59,7 @@ const emit = defineEmits<{ back: [] }>()
   background: var(--ck-panel-sunken);
 }
 .arrow {
-  font-size: 14px;
+  font-size: var(--ck-icon-m);
   line-height: 1;
 }
 h1 {

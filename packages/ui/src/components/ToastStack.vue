@@ -64,7 +64,7 @@ defineExpose({ pushToast, upsertProgress, finishProgress })
             <div class="t-title">{{ t.title }}</div>
             <div v-if="t.subtitle" class="t-sub">{{ t.subtitle }}</div>
           </div>
-          <button class="t-close" type="button" @click="dismissToast(t.id)">×</button>
+          <button class="t-close ico sm" type="button" @click="dismissToast(t.id)">×</button>
         </div>
       </div>
     </div>
@@ -162,7 +162,7 @@ defineExpose({ pushToast, upsertProgress, finishProgress })
   border-radius: 6px;
   background: transparent;
   color: var(--ck-on-surface-3);
-  font-size: 14px;
+  font-size: var(--ck-icon-m);
   cursor: pointer;
 }
 </style>

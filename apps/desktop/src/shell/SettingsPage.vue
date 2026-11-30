@@ -265,17 +265,6 @@ async function openDataDir() {
   padding: 1px 5px;
   border-radius: 4px;
 }
-.btn {
-  height: 28px;
-  padding: 0 12px;
-  border-radius: var(--ck-radius-m);
-  font-size: 12px;
-  cursor: pointer;
-  border: 1px solid var(--ck-line);
-  background: var(--ck-panel-sunken);
-  color: var(--ck-on-surface-2);
-  flex: none;
-}
 .mono {
   font-family: var(--ck-mono);
 }

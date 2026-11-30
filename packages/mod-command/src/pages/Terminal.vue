@@ -69,8 +69,8 @@ async function stopSession() {
   <div class="terminal-page">
     <PageHeader :title="item?.name ?? `会话 #${runId}`" back-label="命令" @back="router.push('/command')">
       <template #actions>
-        <button class="tk-btn" type="button" @click="void store.ptyResize(runId, 24, 100)">重排</button>
-        <button class="tk-btn danger" type="button" @click="stopSession">停止</button>
+        <button class="btn ghost" type="button" @click="void store.ptyResize(runId, 24, 100)">重排</button>
+        <button class="btn danger" type="button" @click="stopSession">停止</button>
       </template>
     </PageHeader>
 
@@ -156,21 +156,5 @@ async function stopSession() {
 }
 .mono {
   font-family: var(--ck-mono);
-}
-.tk-btn {
-  height: 28px;
-  padding: 0 12px;
-  border: 1px solid var(--ck-line);
-  border-radius: var(--ck-radius-m);
-  background: var(--ck-panel-sunken);
-  color: var(--ck-on-surface-2);
-  font-size: 12px;
-  cursor: pointer;
-}
-.tk-btn.danger {
-  background: var(--ck-danger-soft);
-  color: var(--ck-danger);
-  border-color: transparent;
-  font-weight: 500;
 }
 </style>

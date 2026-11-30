@@ -140,7 +140,7 @@ async function leaveEditor() {
   <div v-if="ready" class="editor-page" tabindex="0" @keydown="onKeydown">
     <div class="toolbar">
       <button
-        class="tb-btn"
+        class="btn"
         type="button"
         @click="dirty ? (confirmLeave = true) : leaveEditor()"
       >
@@ -151,14 +151,14 @@ async function leaveEditor() {
       <span class="spacer" />
       <button
         v-if="isMd"
-        class="tb-btn"
+        class="btn"
         :class="{ active: preview }"
         type="button"
         @click="preview = !preview"
       >
         预览
       </button>
-      <button class="tb-btn save" :class="{ dim: !dirty }" type="button" @click="save">
+      <button class="btn primary" :class="{ dim: !dirty }" type="button" @click="save">
         保存 ⌘S
       </button>
     </div>
@@ -312,7 +312,7 @@ async function leaveEditor() {
 .ft-del {
   flex: none;
   color: var(--ck-on-surface-3);
-  font-size: 10px;
+  font-size: var(--ck-icon-xs);
 }
 .ft-del:hover {
   color: var(--ck-danger);
@@ -331,29 +331,6 @@ async function leaveEditor() {
   flex: none;
   padding: 0 14px;
   border-bottom: 1px solid var(--ck-line);
-}
-.tb-btn {
-  height: 28px;
-  padding: 0 12px;
-  border: 1px solid var(--ck-line);
-  border-radius: var(--ck-radius-m);
-  background: var(--ck-panel-sunken);
-  color: var(--ck-on-surface-2);
-  font-size: 12px;
-  cursor: pointer;
-}
-.tb-btn.active {
-  border-color: var(--ck-accent);
-  color: var(--ck-accent);
-}
-.tb-btn.save {
-  background: var(--ck-accent);
-  border-color: transparent;
-  color: #fff;
-  font-weight: 500;
-}
-.tb-btn.save.dim {
-  opacity: 0.55;
 }
 .filename {
   font-size: 12px;
