@@ -420,7 +420,7 @@ dependencies = [
 
 [[package]]
 name = "ck-kernel"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "parking_lot",
  "rusqlite",
@@ -431,7 +431,7 @@ dependencies = [
 
 [[package]]
 name = "ck-mod-app"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "base64 0.22.1",
  "ck-kernel",
@@ -445,7 +445,7 @@ dependencies = [
 
 [[package]]
 name = "ck-mod-command"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "ck-kernel",
  "portable-pty",
@@ -456,7 +456,7 @@ dependencies = [
 
 [[package]]
 name = "ck-mod-skill"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "ck-kernel",
  "rusqlite",
@@ -477,7 +477,7 @@ dependencies = [
 
 [[package]]
 name = "consolekit"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "ck-kernel",
  "ck-mod-app",
