@@ -903,6 +903,8 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (3, "ALTER TABLE app_items ADD COLUMN icon_path TEXT;"),
     // 快捷方式解析出的真实目标（reveal / icon 都按它走；扫描去重也按它）
     (4, "ALTER TABLE app_items ADD COLUMN target_path TEXT;"),
+    // v5：旧抽图标逻辑把透明区填黑，清掉缓存强制用新逻辑（保真 alpha）重抽
+    (5, "UPDATE app_items SET icon_path = NULL;"),
 ];
 
 impl DomainModule for AppModule {

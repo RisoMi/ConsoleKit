@@ -143,6 +143,8 @@ function ctxDelete() {
 
 /** S2-S4 管理弹窗：来源 / 分类 / 标记 */
 const mgr = ref<'source' | 'category' | 'mark' | null>(null)
+/** 来源名称草稿（添加目录时可自定义显示名，留空取目录名） */
+const sourceNameDraft = ref('')
 /** S3 新建标记草稿（名称 + 颜色） */
 const markDraft = ref({ name: '', color: '#5B6B7C' })
 const MARK_COLORS = ['#5B6B7C', '#D64545', '#DE8B2E', '#1F9D62', '#2C8FD6', '#7A63CF', '#C2477F']
@@ -175,9 +177,13 @@ function catCountAll(): Array<{ name: string; count: number }> {
 async function addSourceDir() {
   const dir = await shellPickDir('选择技能目录')
   if (!dir) return
-  const name = dir.replace(/\\/g, '/').split('/').filter(Boolean).pop() ?? '自定义目录'
+  const fallback = dir.replace(/\\/g, '/').split('/').filter(Boolean).pop() ?? '自定义目录'
+  const name = sourceNameDraft.value.trim() || fallback
   await store.sourceAdd(name, dir)
-  toasts.value?.pushToast({ tone: 'success', title: '来源已添加', subtitle: `${name} · 扫描后出现技能` })
+  sourceNameDraft.value = ''
+  // 立即扫描新目录：scan 按 path 命中刚建的来源，把技能写入其名下
+  await store.scan([dir])
+  toasts.value?.pushToast({ tone: 'success', title: '来源已添加', subtitle: `${name} · 正在扫描技能` })
 }
 
 async function removeSource(id: string, name: string) {
@@ -803,8 +809,16 @@ watch(
               <span class="mgr-path mono">{{ src.path }}</span>
               <button class="mini danger" type="button" @click="removeSource(src.id, src.name)">移除</button>
             </div>
-            <button class="btn ghost" type="button" @click="addSourceDir">＋ 添加目录</button>
-            <div class="hint">移除来源只删索引，不动磁盘上的技能目录。</div>
+            <div class="mgr-add-row">
+              <input
+                v-model="sourceNameDraft"
+                class="mgr-input"
+                type="text"
+                placeholder="来源名称（留空取目录名）"
+              />
+              <button class="btn ghost" type="button" @click="addSourceDir">＋ 添加目录</button>
+            </div>
+            <div class="hint">移除来源只删索引，不动磁盘上的技能目录；添加后会自动扫描该目录。</div>
           </template>
 
           <!-- 分类 -->
@@ -1124,6 +1138,11 @@ watch(
   padding: 0 8px;
   font-size: 12px;
   outline: none;
+}
+.mgr-add-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 /* 右键菜单（与应用域同款） */
 .ctx-scrim {

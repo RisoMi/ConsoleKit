@@ -195,7 +195,11 @@ const filtered = computed(() =>
     const catOk =
       activeCategory.value === '全部' ||
       (activeCategory.value === '收藏' && it.favorite) ||
-      (activeCategory.value === '未分类' && !it.category)
+      (activeCategory.value === '未分类' && !it.groupId) ||
+      (activeCategory.value !== '全部' &&
+        activeCategory.value !== '收藏' &&
+        activeCategory.value !== '未分类' &&
+        String(it.groupId ?? '') === activeCategory.value)
     const q = query.value.trim().toLowerCase()
     const qOk = !q || it.name.toLowerCase().includes(q) || it.path.toLowerCase().includes(q)
     return catOk && qOk

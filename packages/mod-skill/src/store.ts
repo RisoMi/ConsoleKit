@@ -275,9 +275,9 @@ export const useSkillStore = defineStore('skill', {
       this.detail = await ipc<SkillDetail>('skill', 'detail', { id })
     },
 
-    async scan() {
+    async scan(roots?: string[]) {
       if (DEMO) return
-      await ipc('skill', 'scan', {})
+      await ipc('skill', 'scan', roots ? { roots } : {})
     },
 
     /** 同步：targetId 缺省 = 所有未安装且可写来源（brief S-01 一键同步） */
