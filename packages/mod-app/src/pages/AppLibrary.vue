@@ -295,6 +295,7 @@ const dragId = ref<number | null>(null)
 const dropPill = ref<string | null>(null)
 
 function onCardDragStart(e: DragEvent, it: AppRow) {
+  cancelLongPress() // 拖动优先：别让长按定时器把卡片切成多选态（多选态 draggable=false）
   dragId.value = it.id
   if (e.dataTransfer) {
     e.dataTransfer.setData('text/plain', String(it.id))
@@ -314,15 +315,33 @@ function onCardDragOver(e: DragEvent, it: AppRow) {
   if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
 }
 
-/** 分类 pill（动态）：全部 + 已建分类 + 未分类 + 收藏 */
+/** 分类卡片配色调色板（纯色占位，按序取色；白字在明暗主题下都可读） */
+const CAT_COLORS = [
+  '#5B7CFA', '#00A68C', '#F0913C', '#C1547B',
+  '#7C6BD6', '#4B9CD3', '#8DA34A', '#B5643C',
+]
+/** 分类卡片（动态）：全部 + 已建分类 + 未分类 + 收藏 */
 const categoryPills = computed(() => [
-  { key: '全部', label: '全部' },
-  ...store.groups.map((g) => ({ key: String(g.id), label: g.name })),
-  { key: '未分类', label: '未分类' },
-  { key: '收藏', label: '收藏' },
-])
+  { key: '全部', label: '全部', count: store.items.length },
+  ...store.groups.map((g) => ({ key: String(g.id), label: g.name, count: catCount(g.id) })),
+  { key: '未分类', label: '未分类', count: store.items.filter((it) => !it.groupId).length },
+  { key: '收藏', label: '收藏', count: store.favorites.length },
+].map((c, i) => ({ ...c, color: CAT_COLORS[i % CAT_COLORS.length] })))
 
-/** 拖到分类 pill 归类：收藏 → 收藏；分类 → 归入；未分类 → 移出 */
+/** 拖到分类卡片上方：允许放置（「全部」只是筛选视图，不接收归类） */
+function onCatDragOver(e: DragEvent, key: string) {
+  if (dragId.value === null || key === '全部') return
+  e.preventDefault()
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
+  dropPill.value = key
+}
+function onCatDragLeave(e: DragEvent) {
+  const el = e.currentTarget as HTMLElement | null
+  const to = e.relatedTarget as Node | null
+  if (!el?.contains(to)) dropPill.value = null
+}
+
+/** 拖到分类卡片归类：收藏 → 收藏；分类 → 归入；未分类 → 移出 */
 function onPillDrop(e: DragEvent, key: string) {
   e.preventDefault()
   const id = dragId.value
@@ -401,19 +420,30 @@ async function ctxAssignTo(groupId: number | null) {
 // ---------------- A-03 多选（长按 450ms 进入；brief 手感参数） ----------------
 const LONG_PRESS_MS = 450
 let pressTimer: number | null = null
+let pressStart: { x: number; y: number } | null = null
 /** 长按触发后要吞掉紧随的 click（否则会再切换选中） */
 let suppressClick = false
 
-function startLongPress(it: AppRow) {
+function startLongPress(e: PointerEvent, it: AppRow) {
   if (store.selecting || drawerOpen.value) return
   suppressClick = false
+  pressStart = { x: e.clientX, y: e.clientY }
   pressTimer = window.setTimeout(() => {
     suppressClick = true
     store.enterSelecting(it.id)
   }, LONG_PRESS_MS)
 }
 
+/** 按下后移动超过 6px 判定为拖动，立即取消长按（长按=按住不动，拖动=移动） */
+function onCardPointerMove(e: PointerEvent) {
+  if (!pressStart) return
+  const dx = e.clientX - pressStart.x
+  const dy = e.clientY - pressStart.y
+  if (dx * dx + dy * dy > 36) cancelLongPress()
+}
+
 function cancelLongPress() {
+  pressStart = null
   if (pressTimer !== null) {
     clearTimeout(pressTimer)
     pressTimer = null
@@ -516,28 +546,30 @@ function onAssignChange() {
       </template>
     </PageHeader>
 
+    <!-- 分类卡片区：不同纯色占位 + 分类名；拖图标到卡片上直接归类 -->
+    <div class="cat-cards">
+      <button
+        v-for="c in categoryPills"
+        :key="c.key"
+        class="cat-card"
+        :class="{ active: activeCategory === c.key, 'drop-hover': dropPill === c.key }"
+        :style="{ '--cat-color': c.color }"
+        type="button"
+        @click="activeCategory = c.key"
+        @dragover="onCatDragOver($event, c.key)"
+        @dragleave="onCatDragLeave($event)"
+        @drop="onPillDrop($event, c.key)"
+      >
+        <span class="cat-card-name">{{ c.label }}</span>
+        <span class="cat-card-count">{{ c.count }}</span>
+      </button>
+    </div>
+
     <!-- 筛选条 -->
     <FilterBar
       placeholder="搜索应用"
       @search="(v: string) => (query = v)"
     >
-      <template #left>
-
-        <button
-            v-for="c in categoryPills"
-            :key="c.key"
-            class="pill"
-            :class="{ active: activeCategory === c.key, 'drop-hover': dropPill === c.key }"
-            type="button"
-            @click="activeCategory = c.key"
-            @dragover="if (dragId !== null && c.key !== '全部') { $event.preventDefault(); if ($event.dataTransfer) $event.dataTransfer.dropEffect = 'move'; dropPill = c.key }"
-            @dragleave="dropPill = null"
-            @drop="onPillDrop($event, c.key)"
-          >
-            {{ c.label }}
-          </button>
-      </template>
-
       <template #right>
         <button
           class="mini scope-toggle"
@@ -584,7 +616,8 @@ function onAssignChange() {
         @dragend="onCardDragEnd"
         @dragover="onCardDragOver($event, it)"
         @drop="onCardDrop($event, it)"
-        @pointerdown="startLongPress(it)"
+        @pointerdown="startLongPress($event, it)"
+        @pointermove="onCardPointerMove"
         @pointerup="cancelLongPress"
         @pointerleave="cancelLongPress"
         @click="onCardClick(it)"
@@ -1038,7 +1071,6 @@ function onAssignChange() {
   background: var(--ck-accent-soft);
 }
 /* 拖拽视觉 */
-.pill.drop-hover,
 .gcard.drop-hover {
   outline: 2px dashed var(--ck-accent);
   outline-offset: 2px;
@@ -1475,20 +1507,57 @@ function onAssignChange() {
   gap: 8px;
   margin-top: 8px;
 }
-.pill {
-  height: 26px;
-  padding: 0 12px;
-  border: none;
-  border-radius: 13px;
-  background: transparent;
-  color: var(--ck-on-surface-2);
-  font-size: 12px;
-  cursor: pointer;
+.cat-cards {
+  display: flex;
+  gap: 10px;
+  padding: 2px 0 10px;
+  overflow-x: auto;
+  flex: 0 0 auto;
 }
-.pill.active {
-  background: var(--ck-accent-soft);
-  color: var(--ck-accent);
-  font-weight: 500;
+.cat-card {
+  --cat-color: #5B7CFA;
+  flex: 0 0 auto;
+  width: 92px;
+  height: 58px;
+  border: 1px solid transparent;
+  border-radius: var(--ck-radius-m);
+  background: var(--cat-color);
+  color: #fff;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  cursor: pointer;
+  box-shadow: var(--ck-shadow-e1);
+  outline: 2px solid transparent;
+  outline-offset: 2px;
+  transition: transform var(--ck-dur) var(--ck-ease), box-shadow var(--ck-dur) var(--ck-ease),
+    outline-color var(--ck-dur) var(--ck-ease);
+}
+.cat-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--ck-shadow-e2);
+}
+.cat-card.active {
+  outline-color: var(--ck-accent);
+}
+.cat-card.drop-hover {
+  outline: 2px dashed #fff;
+  transform: scale(1.06);
+}
+.cat-card-name {
+  max-width: 84px;
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+}
+.cat-card-count {
+  font-size: 10px;
+  opacity: 0.85;
 }
 
 /* 弹窗与抽屉 */
