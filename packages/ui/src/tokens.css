@@ -1,67 +1,110 @@
 /**
- * 设计令牌 —— brief.md §8 直译（方案 §1：唯一样式方案）
+ * 设计令牌 —— 视觉重构版（2026-11-30）
  * [data-theme="dark"] 切换暗色；浮层一律用不透明 panel（AppMgr 的坑）。
+ *
+ * 重构原则：
+ * 1. 保留全部历史 token 名（各页面 scoped 样式引用），只优化取值 + 新增派生令牌。
+ * 2. accent 由 settings.ts 运行时内联覆盖 --ck-accent；hover/soft 改用 color-mix 从
+ *    accent 派生，修复「换色后 hover 跳回靛蓝」的割裂问题（带静态 fallback 渐进增强）。
+ * 3. 阴影改多层低透明度堆叠（近景轻、远景散），比单层黑影更干净高级。
+ * 4. 全站不在此文件定义任何尺寸/布局属性。
  */
 :root {
-  --ck-surface: #f4f5f8;
+  /* ---- 表面与文字：更干净的冷灰阶，面板纯白拉开层次 ---- */
+  --ck-surface: #f6f7f9;
   --ck-panel: #ffffff;
-  --ck-panel-sunken: #eceef2;
-  --ck-on-surface: #22242b;
-  --ck-on-surface-2: #5b5f6b;
-  --ck-on-surface-3: #8a8e9b;
-  --ck-line: rgba(0, 0, 0, 0.08);
-  --ck-line-strong: rgba(0, 0, 0, 0.16);
-  --ck-accent: #4c5bd4;
-  --ck-accent-hover: #3d4bc0;
-  --ck-accent-soft: rgba(76, 91, 212, 0.1);
-  --ck-success: #1f9d62;
-  --ck-warning: #d98324;
-  --ck-danger: #d64545;
-  --ck-danger-soft: rgba(214, 69, 69, 0.1);
-  --ck-track: rgba(0, 0, 0, 0.08);
+  --ck-panel-sunken: #eff1f5;
+  --ck-panel-hover: #f4f6f9;
+  --ck-on-surface: #1d2129;
+  --ck-on-surface-2: #565e6d;
+  --ck-on-surface-3: #939aa8;
+  /* 边框带极淡冷调，比纯黑更精致 */
+  --ck-line: rgba(29, 33, 41, 0.09);
+  --ck-line-strong: rgba(29, 33, 41, 0.16);
 
-  --ck-radius-s: 4px;
+  /* ---- 强调色：默认与 settings 默认一致；hover/soft 从 accent 派生 ---- */
+  --ck-accent: #22867c;
+  --ck-accent-hover: #1c6f66; /* fallback */
+  --ck-accent-hover: color-mix(in srgb, var(--ck-accent) 84%, #000);
+  --ck-accent-soft: rgba(34, 134, 124, 0.1); /* fallback */
+  --ck-accent-soft: color-mix(in srgb, var(--ck-accent) 12%, transparent);
+  --ck-accent-contrast: #ffffff;
+
+  /* ---- 语义色：略降饱和，亮暗一致更强 ---- */
+  --ck-success: #1a9d68;
+  --ck-warning: #d3811f;
+  --ck-danger: #dc4c4c;
+  --ck-danger-soft: rgba(220, 76, 76, 0.1); /* fallback */
+  --ck-danger-soft: color-mix(in srgb, var(--ck-danger) 12%, transparent);
+  --ck-track: rgba(29, 33, 41, 0.08);
+
+  /* ---- 圆角体系 ---- */
+  --ck-radius-xs: 3px;
+  --ck-radius-s: 5px;
   --ck-radius-m: 8px;
   --ck-radius-l: 12px;
   --ck-radius-xl: 14px;
 
-  --ck-shadow-e1: 0 1px 2px rgba(16, 18, 28, 0.06);
-  --ck-shadow-e2: 0 4px 12px rgba(16, 18, 28, 0.1);
-  --ck-shadow-e3: 0 12px 32px rgba(16, 18, 28, 0.16);
+  /* ---- 阴影：多层低透明度堆叠，近景轻远景散 ---- */
+  --ck-shadow-e1: 0 1px 2px rgba(16, 24, 40, 0.04), 0 1px 3px rgba(16, 24, 40, 0.06);
+  --ck-shadow-e2: 0 2px 4px rgba(16, 24, 40, 0.04), 0 8px 18px rgba(16, 24, 40, 0.09);
+  --ck-shadow-e3: 0 4px 8px rgba(16, 24, 40, 0.06), 0 18px 44px rgba(16, 24, 40, 0.16);
+  /* 焦点环 / 光晕：从 accent 派生 */
+  --ck-focus-ring: 0 0 0 3px rgba(34, 134, 124, 0.24); /* fallback */
+  --ck-focus-ring: 0 0 0 3px color-mix(in srgb, var(--ck-accent) 26%, transparent);
 
-  --ck-font: -apple-system, 'SF Pro Text', 'PingFang SC', 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
-  --ck-mono: ui-monospace, 'Cascadia Code', 'SF Mono', Consolas, monospace;
+  /* ---- 字体与排版 ---- */
+  --ck-font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI Variable Text', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', sans-serif;
+  --ck-mono: ui-monospace, 'Cascadia Code', 'SF Mono', 'JetBrains Mono', Consolas, monospace;
+  --ck-fs-xs: 10px;
+  --ck-fs-s: 11px;
+  --ck-fs-m: 12px;
+  --ck-fs-l: 14px;
+  --ck-fs-xl: 18px;
+  --ck-lh: 1.5;
 
+  /* ---- 动效 ---- */
   --ck-ease: cubic-bezier(0.2, 0, 0, 1);
+  --ck-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --ck-dur: 160ms;
+  --ck-dur-fast: 110ms;
 }
 
 [data-theme='dark'] {
-  --ck-surface: #16171c;
-  --ck-panel: #1f2027;
-  --ck-panel-sunken: #262833;
-  --ck-on-surface: #edeef2;
-  --ck-on-surface-2: #a2a7b4;
-  --ck-on-surface-3: #6e7380;
+  --ck-surface: #16181d;
+  --ck-panel: #1e2027;
+  --ck-panel-sunken: #262932;
+  --ck-panel-hover: #242730;
+  --ck-on-surface: #eceef2;
+  --ck-on-surface-2: #a3aab7;
+  --ck-on-surface-3: #717988;
   --ck-line: rgba(255, 255, 255, 0.1);
-  --ck-line-strong: rgba(255, 255, 255, 0.2);
+  --ck-line-strong: rgba(255, 255, 255, 0.18);
+
   --ck-accent: #7c88f0;
-  --ck-accent-hover: #8d97f4;
-  --ck-accent-soft: rgba(124, 136, 240, 0.14);
-  --ck-track: rgba(255, 255, 255, 0.12);
-  /* 语义色暗色版：提亮一档保证对比度 */
+  --ck-accent-hover: #8d97f4; /* fallback */
+  --ck-accent-hover: color-mix(in srgb, var(--ck-accent) 78%, #fff);
+  --ck-accent-soft: rgba(124, 136, 240, 0.14); /* fallback */
+  --ck-accent-soft: color-mix(in srgb, var(--ck-accent) 18%, transparent);
+  --ck-accent-contrast: #ffffff;
+
   --ck-success: #2fbf7c;
   --ck-warning: #e79b3d;
   --ck-danger: #e56060;
-  --ck-danger-soft: rgba(229, 96, 96, 0.14);
-  /* 暗色阴影更深更实（亮色阴影在暗底不可见） */
+  --ck-danger-soft: rgba(229, 96, 96, 0.14); /* fallback */
+  --ck-danger-soft: color-mix(in srgb, var(--ck-danger) 18%, transparent);
+  --ck-track: rgba(255, 255, 255, 0.12);
+
   --ck-shadow-e1: 0 1px 2px rgba(0, 0, 0, 0.4);
-  --ck-shadow-e2: 0 4px 12px rgba(0, 0, 0, 0.45);
-  --ck-shadow-e3: 0 12px 32px rgba(0, 0, 0, 0.55);
+  --ck-shadow-e2: 0 2px 6px rgba(0, 0, 0, 0.42), 0 8px 20px rgba(0, 0, 0, 0.4);
+  --ck-shadow-e3: 0 4px 10px rgba(0, 0, 0, 0.5), 0 20px 48px rgba(0, 0, 0, 0.6);
+  --ck-focus-ring: 0 0 0 3px rgba(124, 136, 240, 0.3); /* fallback */
+  --ck-focus-ring: 0 0 0 3px color-mix(in srgb, var(--ck-accent) 32%, transparent);
 }
 
 @media (prefers-reduced-motion: reduce) {
   :root {
     --ck-dur: 0ms;
+    --ck-dur-fast: 0ms;
   }
 }

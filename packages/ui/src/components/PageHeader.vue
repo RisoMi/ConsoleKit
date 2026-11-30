@@ -57,6 +57,7 @@ const emit = defineEmits<{ back: [] }>()
 }
 .back:hover {
   background: var(--ck-panel-sunken);
+  color: var(--ck-accent);
 }
 .arrow {
   font-size: var(--ck-icon-m);
@@ -66,8 +67,8 @@ h1 {
   margin: 0;
   font-size: 22px;
   line-height: 30px;
-  font-weight: 500;
-  letter-spacing: -0.2px;
+  font-weight: 600;
+  letter-spacing: -0.3px;
   color: var(--ck-on-surface);
 }
 .badge {
@@ -77,6 +78,7 @@ h1 {
   background: var(--ck-panel-sunken);
   color: var(--ck-on-surface-2);
   font-size: 11px;
+  font-weight: 500;
   line-height: 20px;
 }
 </style>

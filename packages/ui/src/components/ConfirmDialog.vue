@@ -61,7 +61,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onDlgKey))
 .ck-confirm-scrim {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.3);
+  background: rgba(0, 0, 0, 0.32);
+  backdrop-filter: blur(2px);
   display: grid;
   place-items: center;
   z-index: 100;
@@ -91,6 +92,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onDlgKey))
   background: var(--ck-accent-soft);
   color: var(--ck-accent);
   font-weight: 600;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--ck-accent) 8%, transparent);
 }
 .icon.danger {
   background: var(--ck-danger-soft);
@@ -103,7 +105,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onDlgKey))
 }
 .title {
   font-size: 15px;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--ck-on-surface);
 }
 .desc {

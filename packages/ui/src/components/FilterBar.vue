@@ -61,6 +61,12 @@ const emit = defineEmits<{ search: [value: string] }>()
   border: 1px solid var(--ck-line);
   color: var(--ck-on-surface-3);
   box-sizing: border-box;
+  transition: border-color var(--ck-dur) var(--ck-ease), box-shadow var(--ck-dur) var(--ck-ease), background var(--ck-dur) var(--ck-ease);
+}
+.search:focus-within {
+  background: var(--ck-panel);
+  border-color: color-mix(in srgb, var(--ck-accent) 45%, transparent);
+  box-shadow: var(--ck-focus-ring);
 }
 .search input {
   flex: 1;

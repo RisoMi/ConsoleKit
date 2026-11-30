@@ -115,13 +115,16 @@ body {
   flex-direction: column;
   justify-content: space-between;
   cursor: pointer;
+  transition: box-shadow var(--ck-dur) var(--ck-ease), border-color var(--ck-dur) var(--ck-ease), transform var(--ck-dur) var(--ck-ease);
 }
 .hub-card:hover {
   box-shadow: var(--ck-shadow-e2);
+  border-color: color-mix(in srgb, var(--ck-accent) 32%, transparent);
+  transform: translateY(-1px);
 }
 .hub-card-title {
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 600;
 }
 .hub-card-count {
   font-size: 22px;

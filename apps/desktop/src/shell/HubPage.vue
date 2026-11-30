@@ -204,7 +204,8 @@ function tileColor(name: string): string {
 }
 .greet-hello {
   font-size: 18px;
-  font-weight: 500;
+  font-weight: 600;
+  letter-spacing: -0.3px;
 }
 .greet-sub {
   font-size: 12px;
@@ -257,8 +258,9 @@ function tileColor(name: string): string {
 }
 .section-title {
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--ck-on-surface-2);
+  letter-spacing: 0.2px;
   margin-bottom: 8px;
   display: flex;
   align-items: center;
@@ -283,9 +285,12 @@ function tileColor(name: string): string {
   gap: 8px;
   cursor: pointer;
   font-family: var(--ck-font);
+  transition: box-shadow var(--ck-dur) var(--ck-ease), border-color var(--ck-dur) var(--ck-ease), transform var(--ck-dur) var(--ck-ease);
 }
 .tile:hover {
   box-shadow: var(--ck-shadow-e2);
+  border-color: color-mix(in srgb, var(--ck-accent) 32%, transparent);
+  transform: translateY(-1px);
 }
 .tile.launching {
   animation: pulse 680ms var(--ck-ease);
@@ -303,7 +308,8 @@ function tileColor(name: string): string {
   place-items: center;
   color: #fff;
   font-size: 18px;
-  font-weight: 500;
+  font-weight: 600;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 2px 6px rgba(16, 24, 40, 0.14);
 }
 .tile-name {
   font-size: 11px;
@@ -334,6 +340,11 @@ function tileColor(name: string): string {
   margin-bottom: 6px;
   cursor: pointer;
   font-size: 12px;
+  transition: box-shadow var(--ck-dur) var(--ck-ease), border-color var(--ck-dur) var(--ck-ease);
+}
+.run-row:hover {
+  border-color: var(--ck-line-strong);
+  box-shadow: var(--ck-shadow-e2);
 }
 .dot {
   width: 6px;

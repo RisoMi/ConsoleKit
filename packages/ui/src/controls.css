@@ -1,7 +1,10 @@
 /**
- * 全局控件样式 —— 全软件唯一按钮体系（方案 §1：唯一样式方案）
+ * 全局控件样式 —— 全软件唯一按钮体系（视觉重构版 2026-11-30）
  * 必须在 tokens.css 之后引入。所有页面/组件共用这一类，禁止再各自定义 .btn。
- * 用 :where() 包裹选择器，保证特异性为 0，页面 scoped 样式可按需微调但不应覆盖尺寸。
+ * 用 :where() 包裹选择器保证特异性为 0：页面 scoped 样式可按需微调，但统一视觉来自这里。
+ *
+ * 本文件只定义视觉属性（颜色/阴影/圆角/边框/过渡/焦点），
+ * 不改动任何 width/height/padding/margin/gap/flex/grid 等布局尺寸。
  */
 
 /* ---------- 按钮基础 ---------- */
@@ -25,10 +28,15 @@
   box-sizing: border-box;
   flex: none;
   transition: background var(--ck-dur) var(--ck-ease), color var(--ck-dur) var(--ck-ease),
-    border-color var(--ck-dur) var(--ck-ease);
+    border-color var(--ck-dur) var(--ck-ease), box-shadow var(--ck-dur) var(--ck-ease),
+    transform var(--ck-dur-fast) var(--ck-ease);
 }
 :where(button.btn:hover:not(:disabled)) {
   background: var(--ck-line-strong);
+  color: var(--ck-on-surface);
+}
+:where(button.btn:active:not(:disabled)) {
+  transform: translateY(0.5px);
 }
 :where(button.btn:disabled) {
   opacity: 0.45;
@@ -38,18 +46,23 @@
 /* 语义变体：primary（主操作）/ ghost（次操作）/ danger（危险） */
 :where(button.btn.primary) {
   background: var(--ck-accent);
-  border-color: var(--ck-accent);
-  color: #fff;
+  border-color: transparent;
+  color: var(--ck-accent-contrast);
   font-weight: 500;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 :where(button.btn.primary:hover:not(:disabled)) {
   background: var(--ck-accent-hover);
-  border-color: var(--ck-accent-hover);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--ck-accent) 30%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 :where(button.btn.ghost) {
   background: var(--ck-panel-sunken);
   border-color: var(--ck-line);
   color: var(--ck-on-surface-2);
+}
+:where(button.btn.ghost:hover:not(:disabled)) {
+  border-color: var(--ck-line-strong);
 }
 :where(button.btn.danger) {
   background: var(--ck-danger-soft);
@@ -60,9 +73,11 @@
 :where(button.btn.danger:hover:not(:disabled)) {
   background: var(--ck-danger);
   color: #fff;
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--ck-danger) 32%, transparent);
 }
 :where(button.btn.active) {
-  border-color: var(--ck-accent);
+  background: var(--ck-accent-soft);
+  border-color: color-mix(in srgb, var(--ck-accent) 40%, transparent);
   color: var(--ck-accent);
 }
 
@@ -102,19 +117,28 @@
   white-space: nowrap;
   cursor: pointer;
   flex: none;
+  transition: background var(--ck-dur) var(--ck-ease), color var(--ck-dur) var(--ck-ease),
+    border-color var(--ck-dur) var(--ck-ease);
 }
 :where(button.mini:hover:not(:disabled)) {
   background: var(--ck-line-strong);
+  border-color: var(--ck-line-strong);
+  color: var(--ck-on-surface);
 }
 :where(button.mini.danger) {
   color: var(--ck-danger);
+}
+:where(button.mini.danger:hover:not(:disabled)) {
+  background: var(--ck-danger);
+  border-color: transparent;
+  color: #fff;
 }
 :where(button.mini:disabled) {
   opacity: 0.45;
   cursor: not-allowed;
 }
 
-/* 图标尺寸令牌 + 统一字形图标容器（ replaces 各处 10/11/13/14px 混用 ） */
+/* 图标尺寸令牌 + 统一字形图标容器（替换各处 10/11/13/14px 混用） */
 :root {
   --ck-icon-xs: 10px;
   --ck-icon-s: 12px;
@@ -141,4 +165,63 @@
   width: var(--ck-icon-l);
   height: var(--ck-icon-l);
   font-size: var(--ck-icon-l);
+}
+
+/* ==========================================================================
+   全局细节层 —— 视觉提质，无任何布局影响
+   ========================================================================== */
+
+/* 键盘焦点环：仅键盘导航时出现，鼠标点击不打扰；outline 不占文档流 */
+:where(button, input, textarea, select, [tabindex]):focus-visible {
+  outline: none;
+  box-shadow: var(--ck-focus-ring);
+}
+/* 移除浏览器默认 focus 环（上面已用令牌替代） */
+:where(button, input, textarea, select):focus:not(:focus-visible) {
+  outline: none;
+}
+
+/* 文字选中：用 accent 派生色，亮暗自适应 */
+::selection {
+  background: color-mix(in srgb, var(--ck-accent) 22%, transparent);
+  color: var(--ck-on-surface);
+}
+
+/* 字体抗锯齿：桌面 WebView 下文字更锐利干净 */
+html {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+/* 滚动条：细、圆角、低干扰，hover 加深；完全不影响布局宽度 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--ck-line-strong) transparent;
+}
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--ck-line-strong);
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  transition: background var(--ck-dur) var(--ck-ease);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--ck-on-surface-3);
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* 通用输入控件聚焦态：容器获得焦点时描边高亮（不占布局，用 box-shadow） */
+:where(input[type='text'], input[type='search'], textarea):focus-visible {
+  border-color: color-mix(in srgb, var(--ck-accent) 50%, transparent);
 }

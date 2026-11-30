@@ -125,7 +125,7 @@ defineExpose({ pushToast, upsertProgress, finishProgress })
 .p-bar {
   height: 100%;
   border-radius: 2px;
-  background: var(--ck-accent);
+  background: linear-gradient(90deg, var(--ck-accent), color-mix(in srgb, var(--ck-accent) 72%, #fff));
   transition: width var(--ck-dur) var(--ck-ease);
 }
 .toast {
@@ -136,7 +136,7 @@ defineExpose({ pushToast, upsertProgress, finishProgress })
   border-radius: 10px;
   background: var(--ck-panel);
   border: 1px solid var(--ck-line-strong);
-  box-shadow: var(--ck-shadow-e3);
+  box-shadow: var(--ck-shadow-e3), inset 3px 0 0 var(--ck-accent);
   padding: 10px 10px 10px 14px;
 }
 .t-main {
@@ -154,6 +154,12 @@ defineExpose({ pushToast, upsertProgress, finishProgress })
 }
 .toast.error .t-title {
   color: var(--ck-danger);
+}
+.toast.error {
+  box-shadow: var(--ck-shadow-e3), inset 3px 0 0 var(--ck-danger);
+}
+.toast.success {
+  box-shadow: var(--ck-shadow-e3), inset 3px 0 0 var(--ck-success);
 }
 .t-close {
   width: 22px;

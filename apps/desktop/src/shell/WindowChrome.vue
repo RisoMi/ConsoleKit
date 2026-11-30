@@ -153,7 +153,7 @@ async function windowAction(action: 'minimize' | 'toggleMaximize' | 'close') {
 }
 .app-name {
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--ck-on-surface);
 }
 .menu-btn {
@@ -167,6 +167,7 @@ async function windowAction(action: 'minimize' | 'toggleMaximize' | 'close') {
   border-radius: 6px;
   color: var(--ck-on-surface-2);
   cursor: pointer;
+  transition: background var(--ck-dur) var(--ck-ease), color var(--ck-dur) var(--ck-ease);
 }
 .menu-btn:hover {
   background: var(--ck-panel-sunken);
@@ -182,6 +183,10 @@ async function windowAction(action: 'minimize' | 'toggleMaximize' | 'close') {
   background: var(--ck-panel);
   border: 1px solid var(--ck-line);
   box-sizing: border-box;
+  transition: border-color var(--ck-dur) var(--ck-ease), box-shadow var(--ck-dur) var(--ck-ease);
+}
+.search:hover {
+  border-color: var(--ck-line-strong);
 }
 .win-search {
   width: 240px;
@@ -214,6 +219,7 @@ async function windowAction(action: 'minimize' | 'toggleMaximize' | 'close') {
   background: transparent;
   color: var(--ck-on-surface-2);
   cursor: pointer;
+  transition: background var(--ck-dur) var(--ck-ease), color var(--ck-dur) var(--ck-ease);
 }
 .win-btn:hover {
   background: var(--ck-panel-sunken);
