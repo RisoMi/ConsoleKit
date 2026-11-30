@@ -290,30 +290,17 @@ function letterColor(name: string): string {
 }
 
 /** 列表视图状态点：24h 内用过 = 绿，否则灰 */
-// ---------------- 拖拽（M2 迭代二） ----------------
+// ---------------- 拖拽归类 / 排序（Pointer Events 统一手势） ----------------
+// 说明：HTML5 DnD 与长按多选在 WebView2 里冲突——按住 450ms 后卡片被切成多选态
+// （draggable=false）导致拖拽失效。改用 pointer 手势：按下即捕获指针，移动超阈值
+// 判拖拽（显示跟随浮层 + elementFromPoint 命中分类卡），不动超时判长按多选，互斥。
+const DRAG_THRESHOLD = 6 // px，超过即判定为拖拽（与长按区分）
 const dragId = ref<number | null>(null)
 const dropPill = ref<string | null>(null)
-
-function onCardDragStart(e: DragEvent, it: AppRow) {
-  cancelLongPress() // 拖动优先：别让长按定时器把卡片切成多选态（多选态 draggable=false）
-  dragId.value = it.id
-  if (e.dataTransfer) {
-    e.dataTransfer.setData('text/plain', String(it.id))
-    e.dataTransfer.effectAllowed = 'move'
-  }
-}
-
-function onCardDragEnd() {
-  dragId.value = null
-  dropPill.value = null
-}
-
-/** 拖到另一卡：悬停允许放置（吸附成组手势已随分组移除，拖拽只剩排序） */
-function onCardDragOver(e: DragEvent, it: AppRow) {
-  if (dragId.value === null || dragId.value === it.id) return
-  e.preventDefault()
-  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
-}
+const dropCardId = ref<number | null>(null)
+const dragGhost = ref<{ x: number; y: number; name: string; color: string } | null>(null)
+let pointerDragging = false
+let dragPointerId: number | null = null
 
 /** 分类卡片配色调色板（纯色占位，按序取色；白字在明暗主题下都可读） */
 const CAT_COLORS = [
@@ -328,43 +315,95 @@ const categoryPills = computed(() => [
   { key: '收藏', label: '收藏', count: store.favorites.length },
 ].map((c, i) => ({ ...c, color: CAT_COLORS[i % CAT_COLORS.length] })))
 
-/** 拖到分类卡片上方：允许放置（「全部」只是筛选视图，不接收归类） */
-function onCatDragOver(e: DragEvent, key: string) {
-  if (dragId.value === null || key === '全部') return
-  e.preventDefault()
-  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
-  dropPill.value = key
-}
-function onCatDragLeave(e: DragEvent) {
-  const el = e.currentTarget as HTMLElement | null
-  const to = e.relatedTarget as Node | null
-  if (!el?.contains(to)) dropPill.value = null
+/** 命中检测：光标下的分类卡片 key（「全部」不接收归类）；拖到卡片上返回其 id 用于排序 */
+function hitTest(x: number, y: number): { catKey: string | null; cardId: number | null } {
+  const el = document.elementFromPoint(x, y) as HTMLElement | null
+  const cat = el?.closest('[data-cat-key]') as HTMLElement | null
+  const card = el?.closest('[data-app-id]') as HTMLElement | null
+  const catKey = cat?.dataset.catKey ?? null
+  const cardId = card?.dataset.appId ? Number(card.dataset.appId) : null
+  return { catKey: catKey === '全部' ? null : catKey, cardId }
 }
 
-/** 拖到分类卡片归类：收藏 → 收藏；分类 → 归入；未分类 → 移出 */
-function onPillDrop(e: DragEvent, key: string) {
-  e.preventDefault()
-  const id = dragId.value
-  dragId.value = null
-  dropPill.value = null
-  if (id === null) return
-  if (key === '收藏') {
-    void store.setFavorite(id, true)
-  } else if (key === '未分类') {
-    void store.groupAssign([id], null)
-  } else if (key !== '全部') {
-    void store.groupAssign([id], Number(key))
+/** 按下即捕获指针：即便光标移出卡片（分类区/另一张卡）也能持续收到 move/up */
+function onCardPointerDown(e: PointerEvent, it: AppRow) {
+  if (store.selecting || drawerOpen.value || e.button !== 0) return
+  suppressClick = false
+  pressStart = { x: e.clientX, y: e.clientY }
+  pressItem = it
+  pointerDragging = false
+  dragPointerId = e.pointerId
+  try {
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+  } catch {
+    /* 捕获失败也不影响：move/up 仍会派发到命中的元素 */
   }
+  pressTimer = window.setTimeout(() => {
+    // 不动超时 → 多选态（拖拽已超阈值时 pressStart 会被清空，不会走到这）
+    if (pointerDragging) return
+    suppressClick = true
+    pressItem = null
+    store.enterSelecting(it.id)
+  }, LONG_PRESS_MS)
 }
 
-/** 松手 = 排序（移到目标位置） */
-function onCardDrop(e: DragEvent, it: AppRow) {
-  e.preventDefault()
-  const from = dragId.value
+/** 移动：超阈值判拖拽，更新浮层与命中高亮；否则继续长按倒计时 */
+function onCardPointerMove(e: PointerEvent) {
+  if (dragPointerId !== null && e.pointerId !== dragPointerId) return
+  if (pointerDragging) {
+    if (dragGhost.value) {
+      dragGhost.value = { ...dragGhost.value, x: e.clientX, y: e.clientY }
+    }
+    const hit = hitTest(e.clientX, e.clientY)
+    dropPill.value = hit.catKey
+    // 拖到另一张卡（dragId 之外）→ 高亮为排序目标
+    dropCardId.value = hit.cardId !== null && hit.cardId !== dragId.value ? hit.cardId : null
+    return
+  }
+  if (!pressStart) return
+  const dx = e.clientX - pressStart.x
+  const dy = e.clientY - pressStart.y
+  if (dx * dx + dy * dy <= DRAG_THRESHOLD * DRAG_THRESHOLD) return
+  // 越过阈值 → 取消长按，进入拖拽
+  cancelLongPress()
+  pointerDragging = true
+  dragId.value = pressItem?.id ?? null
+  const name = pressItem?.name ?? ''
+  dragGhost.value = { x: e.clientX, y: e.clientY, name, color: letterColor(name) }
+  const hit = hitTest(e.clientX, e.clientY)
+  dropPill.value = hit.catKey
+  dropCardId.value = null
+}
+
+/** 松手：优先归类到分类卡；否则若落在另一张卡上则排序；都没有则当普通点击处理 */
+function onCardPointerUp(e: PointerEvent) {
+  if (dragPointerId !== null && e.pointerId !== dragPointerId) return
+  try {
+    (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId)
+  } catch {
+    /* noop */
+  }
+  cancelLongPress()
+  const wasDragging = pointerDragging
+  const id = dragId.value
+  const catKey = dropPill.value
+  const targetId = dropCardId.value
+  pointerDragging = false
+  dragPointerId = null
   dragId.value = null
   dropPill.value = null
-  if (from === null || from === it.id) return
-  reorder(from, it.id)
+  dropCardId.value = null
+  dragGhost.value = null
+  pressItem = null
+  if (!wasDragging || id === null) return
+  suppressClick = true // 吞掉拖拽后紧随的 click
+  if (catKey) {
+    if (catKey === '收藏') void store.setFavorite(id, true)
+    else if (catKey === '未分类') void store.groupAssign([id], null)
+    else void store.groupAssign([id], Number(catKey))
+  } else if (targetId !== null) {
+    reorder(id, targetId)
+  }
 }
 
 function reorder(drag: number, target: number) {
@@ -424,26 +463,12 @@ let pressStart: { x: number; y: number } | null = null
 /** 长按触发后要吞掉紧随的 click（否则会再切换选中） */
 let suppressClick = false
 
-function startLongPress(e: PointerEvent, it: AppRow) {
-  if (store.selecting || drawerOpen.value) return
-  suppressClick = false
-  pressStart = { x: e.clientX, y: e.clientY }
-  pressTimer = window.setTimeout(() => {
-    suppressClick = true
-    store.enterSelecting(it.id)
-  }, LONG_PRESS_MS)
-}
-
-/** 按下后移动超过 6px 判定为拖动，立即取消长按（长按=按住不动，拖动=移动） */
-function onCardPointerMove(e: PointerEvent) {
-  if (!pressStart) return
-  const dx = e.clientX - pressStart.x
-  const dy = e.clientY - pressStart.y
-  if (dx * dx + dy * dy > 36) cancelLongPress()
-}
+/** 长按逻辑已并入 onCardPointerDown / onCardPointerMove / onCardPointerUp；此处保留变量定义与清理 */
+let pressItem: AppRow | null = null
 
 function cancelLongPress() {
   pressStart = null
+  pressItem = null
   if (pressTimer !== null) {
     clearTimeout(pressTimer)
     pressTimer = null
@@ -554,11 +579,9 @@ function onAssignChange() {
         class="cat-card"
         :class="{ active: activeCategory === c.key, 'drop-hover': dropPill === c.key }"
         :style="{ '--cat-color': c.color }"
+        :data-cat-key="c.key"
         type="button"
         @click="activeCategory = c.key"
-        @dragover="onCatDragOver($event, c.key)"
-        @dragleave="onCatDragLeave($event)"
-        @drop="onPillDrop($event, c.key)"
       >
         <span class="cat-card-name">{{ c.label }}</span>
         <span class="cat-card-count">{{ c.count }}</span>
@@ -610,16 +633,13 @@ function onAssignChange() {
           launching: store.launching === it.id,
           checked: store.selecting && store.selected.includes(it.id),
           jitter: store.selecting,
+          'drop-sort-target': dropCardId === it.id,
         }"
-        :draggable="!store.selecting"
-        @dragstart="onCardDragStart($event, it)"
-        @dragend="onCardDragEnd"
-        @dragover="onCardDragOver($event, it)"
-        @drop="onCardDrop($event, it)"
-        @pointerdown="startLongPress($event, it)"
+        :data-app-id="it.id"
+        @pointerdown="onCardPointerDown($event, it)"
         @pointermove="onCardPointerMove"
-        @pointerup="cancelLongPress"
-        @pointerleave="cancelLongPress"
+        @pointerup="onCardPointerUp"
+        @pointercancel="onCardPointerUp"
         @click="onCardClick(it)"
         @dblclick="!store.selecting && store.launch(it.id)"
         @contextmenu.prevent="!store.selecting && openCtxMenu($event, it)"
@@ -921,6 +941,19 @@ function onAssignChange() {
     <!-- 底部统一栈：导入进度 + 完成 Toast（brief §5.3：进度与 Toast 同栈） -->
     <Teleport to="body">
       <ToastStack ref="toasts" />
+    </Teleport>
+
+    <!-- 拖拽归类浮层：跟随光标显示被拖应用（pointer-events:none 不挡命中检测） -->
+    <Teleport to="body">
+      <div
+        v-if="dragGhost"
+        class="drag-ghost"
+        :style="{ left: dragGhost.x + 'px', top: dragGhost.y + 'px' }"
+      >
+        <span class="dg-icon" :style="{ background: dragGhost.color }">{{ dragGhost.name.slice(0, 1) }}</span>
+        <span class="dg-name">{{ dragGhost.name }}</span>
+        <span class="dg-hint">拖到分类卡片归类</span>
+      </div>
     </Teleport>
   </div>
 </template>
@@ -1545,6 +1578,48 @@ function onAssignChange() {
 .cat-card.drop-hover {
   outline: 2px dashed #fff;
   transform: scale(1.06);
+}
+/* 拖拽归类浮层（Teleport 到 body，固定定位跟随光标） */
+.drag-ghost {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px 6px 6px;
+  border-radius: var(--ck-radius-m);
+  background: var(--ck-panel);
+  border: 1px solid var(--ck-accent);
+  box-shadow: var(--ck-shadow-e3);
+  color: var(--ck-on-surface);
+  font-size: 12px;
+  transform: translate(12px, 12px);
+  white-space: nowrap;
+}
+.dg-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  font-weight: 600;
+  flex: 0 0 auto;
+}
+.dg-name {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+.dg-hint {
+  color: var(--ck-on-surface-3);
+  font-size: 11px;
+}
+/* 拖拽排序目标：左侧一条强调线 */
+.card.drop-sort-target {
+  box-shadow: inset 3px 0 0 var(--ck-accent);
 }
 .cat-card-name {
   max-width: 84px;
