@@ -1066,7 +1066,7 @@ impl SkillHandle {
         }
         std::fs::write(dest.join("SKILL.md"), &content)
             .map_err(|e| KernelError::Module(format!("写入失败：{e}")))?;
-        let (fm_name, fm_desc) = parse_frontmatter(&content);
+        let (_fm_name, fm_desc) = parse_frontmatter(&content);
         let desc = fm_desc.unwrap_or_default();
 
         // 索引：已存在则更新内容，否则新建
@@ -1642,12 +1642,16 @@ const MIGRATIONS: &[(i64, &str)] = &[(1,
 mod tests {
     use super::*;
     use ck_kernel::ModuleRegistry;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::mpsc;
+
+    static TEST_SEQ: AtomicU64 = AtomicU64::new(0);
 
     fn setup() -> (Arc<KernelDb>, Arc<EventBus>, ModuleRegistry, PathBuf) {
         let db = Arc::new(KernelDb::open_in_memory().unwrap());
         let bus = Arc::new(EventBus::new());
-        let data_dir = std::env::temp_dir().join(format!("ck-skill-{}", std::process::id()));
+        let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let data_dir = std::env::temp_dir().join(format!("ck-skill-{}-{seq}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data_dir);
         let mut registry = ModuleRegistry::new();
         registry.register(Arc::new(SkillModule::new(db.clone(), bus.clone(), data_dir.clone())));
