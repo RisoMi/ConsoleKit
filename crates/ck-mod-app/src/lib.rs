@@ -12,6 +12,7 @@ use serde::Serialize;
 use ck_kernel::{CommandEntry, DomainId, DomainModule, DomainStats, EventBus, KernelDb, KernelError};
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct AppRow {
     id: i64,
     name: String,
@@ -196,35 +197,78 @@ impl AppHandle {
         // 路径展开：支持 ~ 前缀（Windows 无 ~/.app 场景，主要面向 mac/linux）
         let path = shellexpand_home(&path);
 
-        let mut command = if cfg!(target_os = "macos") {
-            let mut c = Command::new("open");
-            c.arg(&path);
-            if let Some(a) = &app_args {
-                c.args(a.split_whitespace());
+        #[cfg(windows)]
+        {
+            // ShellExecuteW 走系统文件关联，等同资源管理器双击。
+            // 不再用 cmd /C start —— 后者会先弹一个控制台窗口，表现为「一闪而逝」。
+            use std::ffi::OsStr;
+            use std::os::windows::ffi::OsStrExt;
+            use windows::core::PCWSTR;
+            use windows::Win32::UI::Shell::ShellExecuteW;
+            use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+            fn to_wide(s: &str) -> Vec<u16> {
+                OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
             }
-            c
-        } else if cfg!(windows) {
-            // start 的第一个引号参数是窗口标题，必须给空占位
-            let mut c = Command::new("cmd");
-            c.arg("/C").arg("start").arg("").arg(&path);
-            if let Some(a) = &app_args {
-                c.arg(a);
+
+            let file = to_wide(&path);
+            let op = to_wide("open");
+            let params = to_wide(app_args.as_deref().unwrap_or(""));
+            let dir = workdir
+                .as_deref()
+                .map(shellexpand_home)
+                .unwrap_or_default();
+            let dir = to_wide(&dir);
+
+            // windows crate 0.58：ShellExecuteW 直接返回 HINSTANCE（非 Result）；
+            // 返回值 <= 32 表示失败（错误码编码在返回值里）。
+            let res = unsafe {
+                ShellExecuteW(
+                    None,
+                    PCWSTR::from_raw(op.as_ptr()),
+                    PCWSTR::from_raw(file.as_ptr()),
+                    PCWSTR::from_raw(params.as_ptr()),
+                    PCWSTR::from_raw(dir.as_ptr()),
+                    SW_SHOWNORMAL,
+                )
+            };
+            if (res.0 as usize) <= 32 {
+                return Err(KernelError::Module(format!(
+                    "launch \"{name}\": ShellExecuteW failed ({})",
+                    res.0 as usize
+                )));
             }
-            c
-        } else {
-            let mut c = Command::new("xdg-open");
-            c.arg(&path);
-            if let Some(a) = &app_args {
-                c.args(a.split_whitespace());
-            }
-            c
-        };
-        if let Some(w) = &workdir {
-            command.current_dir(shellexpand_home(w));
         }
-        command
-            .spawn()
-            .map_err(|e| KernelError::Module(format!("launch \"{name}\": {e}")))?;
+
+        #[cfg(target_os = "macos")]
+        {
+            let mut command = Command::new("open");
+            command.arg(&path);
+            if let Some(a) = &app_args {
+                command.args(a.split_whitespace());
+            }
+            if let Some(w) = &workdir {
+                command.current_dir(shellexpand_home(w));
+            }
+            command
+                .spawn()
+                .map_err(|e| KernelError::Module(format!("launch \"{name}\": {e}")))?;
+        }
+
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let mut command = Command::new("xdg-open");
+            command.arg(&path);
+            if let Some(a) = &app_args {
+                command.args(a.split_whitespace());
+            }
+            if let Some(w) = &workdir {
+                command.current_dir(shellexpand_home(w));
+            }
+            command
+                .spawn()
+                .map_err(|e| KernelError::Module(format!("launch \"{name}\": {e}")))?;
+        }
 
         let now = now_millis();
         self.db.with_conn(|conn| {
@@ -1062,7 +1106,7 @@ mod tests {
             .unwrap();
 
         let list = registry.call(&db, DomainId::App, "list", serde_json::json!({})).unwrap();
-        assert_eq!(list["items"][0]["group_id"].as_i64(), Some(gid));
+        assert_eq!(list["items"][0]["groupId"].as_i64(), Some(gid));
         assert_eq!(list["groups"].as_array().unwrap().len(), 1);
 
         // 删除分组 → 应用回落未分组（分组是容器）
@@ -1070,7 +1114,7 @@ mod tests {
             .call(&db, DomainId::App, "group_delete", serde_json::json!({ "id": gid }))
             .unwrap();
         let list = registry.call(&db, DomainId::App, "list", serde_json::json!({})).unwrap();
-        assert_eq!(list["items"][0]["group_id"].as_i64(), None);
+        assert_eq!(list["items"][0]["groupId"].as_i64(), None);
         assert_eq!(list["groups"].as_array().unwrap().len(), 0);
 
         // 收藏
