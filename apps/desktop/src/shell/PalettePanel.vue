@@ -234,6 +234,7 @@ function isFirstOfGroup(rows: Row[], i: number): boolean {
 <style scoped>
 /* 浮层容器不透明（brief §11：浮层禁半透明容器色） */
 .scrim {
+  animation: ck-fade 0.14s var(--ck-ease) both;
   position: fixed;
   inset: 0;
   background: rgba(0, 0, 0, 0.24);
@@ -244,6 +245,8 @@ function isFirstOfGroup(rows: Row[], i: number): boolean {
   padding-top: 124px;
 }
 .panel {
+  animation: ck-rise 0.2s var(--ck-ease-emph) both;
+  transform-origin: top center;
   width: 640px;
   height: 512px;
   border-radius: var(--ck-radius-xl);

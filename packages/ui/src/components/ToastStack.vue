@@ -93,6 +93,7 @@ defineExpose({ pushToast, upsertProgress, finishProgress })
   pointer-events: auto;
 }
 .progress {
+  animation: ck-snack 0.2s var(--ck-ease) both;
   width: 480px;
   border-radius: var(--ck-radius-xl);
   background: var(--ck-panel);
@@ -129,6 +130,7 @@ defineExpose({ pushToast, upsertProgress, finishProgress })
   transition: width var(--ck-dur) var(--ck-ease);
 }
 .toast {
+  animation: ck-snack 0.2s var(--ck-ease) both;
   width: 320px;
   display: flex;
   align-items: center;

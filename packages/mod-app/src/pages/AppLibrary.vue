@@ -4,7 +4,7 @@
  * 分类体系统一走 group 归属（右键菜单「分类▸」/ 多选归类 / 抽屉下拉 / pill 拖归类），
  * 分组视图与吸附成组手势已移除（Lei 定稿：不需要分组）。
  */
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { PageHeader, FilterBar, ConfirmDialog, ToastStack, Skeleton } from '@ck/ui'
 import { escStack, onDragDrop, shellPickFile } from '@ck/kernel'
@@ -458,7 +458,10 @@ function ctxRun(action: 'launch' | 'reveal' | 'edit' | 'remove') {
   ctxMenu.value = null
   ctxSub.value = null
   if (!it) return
-  if (action === 'launch') void store.launch(it.id)
+  if (action === 'launch') {
+    playLaunchFx(it.id)
+    void store.launch(it.id)
+  }
   else if (action === 'reveal') {
     void store.reveal(it.id).then((r) => {
       toasts.value?.pushToast({ tone: 'info', title: '已定位', subtitle: r.opened })
@@ -493,9 +496,30 @@ function onCardClick(it: AppRow) {
   void it
 }
 
+/**
+ * 双击启动「图标回应」动效（对齐 AppMgr）：图标本体弹跳 + 中心光环，
+ * 卡片外壳不动、不抢戏。本地状态触发（不依赖 store.launching），用 ref 精确控制
+ * 动画类的挂/撤，连点时先撤再加并强制回流，保证每次都能重播。
+ */
+const launchFxId = ref<number | null>(null)
+let launchFxTimer: ReturnType<typeof setTimeout> | null = null
+function playLaunchFx(id: number) {
+  launchFxId.value = null
+  void nextTick(() => {
+    launchFxId.value = id
+    if (launchFxTimer) clearTimeout(launchFxTimer)
+    // 光环 0.6s 收尾，留余量再撤类，避免动画被中途打断瞬间复位
+    launchFxTimer = setTimeout(() => {
+      launchFxId.value = null
+      launchFxTimer = null
+    }, 680)
+  })
+}
+
 /** 双击启动：长按刚触发时那一下不算双击（同原版 ItemCard 的 hasFired 拦截） */
 function onCardDblClick(it: AppRow) {
   if (store.selecting || press.hasFired()) return
+  playLaunchFx(it.id)
   void store.launch(it.id)
 }
 
@@ -641,7 +665,7 @@ function onAssignChange() {
         :key="it.id"
         class="card"
         :class="{
-          launching: store.launching === it.id,
+          'launch-fx': launchFxId === it.id,
           checked: store.selecting && store.selected.includes(it.id),
           jitter: store.selecting,
           'drop-sort-target': dropCardId === it.id,
@@ -656,8 +680,10 @@ function onAssignChange() {
         @contextmenu.prevent="!store.selecting && openCtxMenu($event, it)"
       >
         <span class="checkbox" :class="{ on: store.selected.includes(it.id) }" v-if="store.selecting" />
-        <img v-if="store.icons[it.id]" class="icon icon-img" :src="store.icons[it.id]" alt="" draggable="false" />
+        <span class="icon-box">
+          <img v-if="store.icons[it.id]" class="icon icon-img" :src="store.icons[it.id]" alt="" draggable="false" />
           <span v-else class="icon" :style="{ background: letterColor(it.name) }">{{ it.name.slice(0, 1) }}</span>
+        </span>
         <span class="card-name">{{ it.name }}</span>
         <button
           v-if="!store.selecting"
@@ -1028,22 +1054,59 @@ function onAssignChange() {
   gap: 8px;
   padding: 6px 4px;
   cursor: default;
+  transition: transform 0.14s var(--ck-ease), background 0.15s var(--ck-ease),
+    box-shadow 0.2s var(--ck-ease);
 }
 .card:hover {
   background: var(--ck-line);
+  transform: translateY(-2px);
+}
+.card:active {
+  transform: translateY(-1px) scale(0.98);
 }
 .card.selected,
 .card.checked {
   background: var(--ck-accent-soft);
   border-color: var(--ck-accent);
 }
-.card.launching {
-  animation: pulse 680ms var(--ck-ease);
+/* 双击启动回应：图标本体弹跳 + 中心光环，卡片外壳不动（对齐 AppMgr icon-pop / icon-ring） */
+.card.launch-fx .icon-box::after {
+  animation: ck-ring 0.6s ease-out forwards;
 }
-@keyframes pulse {
-  0% { transform: scale(1); }
-  40% { transform: scale(1.06); }
-  100% { transform: scale(1); }
+.card.launch-fx .icon-box > .icon {
+  transform-origin: center center;
+  animation: ck-pop 0.42s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .card.launch-fx .icon-box > .icon {
+    animation: ck-fade 0.3s ease-out forwards;
+  }
+}
+.icon-box {
+  position: relative;
+  display: inline-flex;
+  width: var(--icon-size);
+  height: var(--icon-size);
+  overflow: visible;
+  flex: none;
+  transition: transform 0.16s var(--ck-ease-emph);
+}
+.card:hover .icon-box {
+  transform: scale(1.06);
+}
+/* 光环：默认隐藏，launch-fx 期间由 ck-ring 接管显隐与扩散 */
+.icon-box::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: var(--icon-size);
+  height: var(--icon-size);
+  border: 2px solid var(--ck-accent);
+  border-radius: 50%;
+  transform: translate(-50%, -50%) scale(0.85);
+  opacity: 0;
+  pointer-events: none;
 }
 .icon {
   width: var(--icon-size);
@@ -1086,7 +1149,8 @@ function onAssignChange() {
   top: 4px;
   right: 4px;
   opacity: 0;
-  transition: opacity var(--ck-dur) var(--ck-ease);
+  transform: scale(0.8);
+  transition: opacity var(--ck-dur) var(--ck-ease), transform 0.18s var(--ck-ease-emph), color var(--ck-dur) var(--ck-ease);
   width: 20px;
   height: 20px;
   border: none;
@@ -1099,6 +1163,10 @@ function onAssignChange() {
 .card:hover .star,
 .star.on {
   opacity: 1;
+  transform: scale(1);
+}
+.star:hover {
+  transform: scale(1.15);
 }
 .star.on {
   color: #de8b2e;
@@ -1188,6 +1256,8 @@ function onAssignChange() {
   z-index: 90;
 }
 .ctx-menu {
+  animation: ck-rise 0.16s var(--ck-ease-emph) both;
+  transform-origin: top left;
   position: fixed;
   min-width: 160px;
   padding: 4px;
@@ -1648,6 +1718,7 @@ function onAssignChange() {
 
 /* 弹窗与抽屉 */
 .scrim {
+  animation: ck-fade 0.16s var(--ck-ease) both;
   position: fixed;
   inset: 0;
   background: rgba(0, 0, 0, 0.22);
@@ -1656,6 +1727,7 @@ function onAssignChange() {
   place-items: center;
 }
 .mini-dialog {
+  animation: ck-rise 0.22s var(--ck-ease-emph) both;
   width: 360px;
   border-radius: var(--ck-radius-xl);
   background: var(--ck-panel);
@@ -1672,6 +1744,7 @@ function onAssignChange() {
   gap: 8px;
 }
 .drawer {
+  animation: ck-drawer-in 0.26s var(--ck-ease-emph) both;
   position: fixed;
   top: 0;
   right: 0;
@@ -1728,5 +1801,12 @@ function onAssignChange() {
 .drawer-foot {
   display: flex;
   gap: 8px;
+}
+@keyframes ck-drawer-in {
+  from { opacity: 0; transform: translateX(24px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .drawer { animation-duration: 0.01ms !important; }
 }
 </style>

@@ -59,6 +59,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onDlgKey))
 
 <style scoped>
 .ck-confirm-scrim {
+  animation: ck-fade 0.16s var(--ck-ease) both;
   position: fixed;
   inset: 0;
   background: rgba(0, 0, 0, 0.32);
@@ -68,6 +69,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onDlgKey))
   z-index: 100;
 }
 .ck-confirm {
+  animation: ck-rise 0.22s var(--ck-ease-emph) both;
   width: 480px;
   border-radius: var(--ck-radius-xl);
   background: var(--ck-panel); /* 浮层强制不透明（brief §10） */

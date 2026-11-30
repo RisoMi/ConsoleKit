@@ -225,3 +225,55 @@ html {
 :where(input[type='text'], input[type='search'], textarea):focus-visible {
   border-color: color-mix(in srgb, var(--ck-accent) 50%, transparent);
 }
+
+/* ==========================================================================
+   共享动效库 —— 对齐 AppMgr 的交互手感（全局关键帧 + 浮层进入基类）
+   只动 transform/opacity（GPU 合成、不触发重排），不改变任何布局尺寸。
+   ========================================================================== */
+
+/* 遮罩淡入 */
+@keyframes ck-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* 面板淡入 + 轻微上浮（菜单 / 对话框 / 抽屉内卡片） */
+@keyframes ck-rise {
+  from { opacity: 0; transform: translateY(10px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* 底部反馈上滑（Toast / Snackbar） */
+@keyframes ck-snack {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* 图标启动回应：带过冲的弹跳 + 轻微歪头（对齐 AppMgr icon-pop） */
+@keyframes ck-pop {
+  0% { transform: scale(1) rotate(0deg); }
+  35% { transform: scale(1.22) rotate(-4deg); }
+  60% { transform: scale(0.96) rotate(2deg); }
+  80% { transform: scale(1.05) rotate(-1deg); }
+  100% { transform: scale(1) rotate(0deg); }
+}
+
+/* 图标启动光环：中心荡开一圈淡色环（对齐 AppMgr icon-ring） */
+@keyframes ck-ring {
+  0% { opacity: 0.5; transform: translate(-50%, -50%) scale(0.85); }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(2.4); }
+}
+
+/* 浮层进入基类：供各页面 overlay 复用，零特异性可被 scoped 微调 */
+:where(.ck-fx-fade) { animation: ck-fade 0.16s var(--ck-ease) both; }
+:where(.ck-fx-rise) { animation: ck-rise 0.22s var(--ck-ease-emph) both; }
+:where(.ck-fx-snack) { animation: ck-snack 0.2s var(--ck-ease) both; }
+
+/* 无障碍：降低动态效果时，所有动画几乎瞬时，但保留最终态 */
+@media (prefers-reduced-motion: reduce) {
+  :where(.ck-fx-fade),
+  :where(.ck-fx-rise),
+  :where(.ck-fx-snack) {
+    animation-duration: 0.01ms !important;
+  }
+}

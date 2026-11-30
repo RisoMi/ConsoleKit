@@ -66,6 +66,8 @@
   /* ---- 动效 ---- */
   --ck-ease: cubic-bezier(0.2, 0, 0, 1);
   --ck-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  /* 强调缓动（对齐 AppMgr --md-ease-emph）：弹入、抬升、抽屉用，收尾更干脆 */
+  --ck-ease-emph: cubic-bezier(0.05, 0.7, 0.1, 1);
   --ck-dur: 160ms;
   --ck-dur-fast: 110ms;
 }
