@@ -285,7 +285,7 @@ async function confirmDeleteYes() {
 
 /** 卡片首字母色（PE 图标抽取后续接） */
 function letterColor(name: string): string {
-  const palette = ['#22867C', '#3E6BD4', '#2C8FD6', '#E05252', '#7A63CF', '#DE8B2E', '#1F9D62']
+  const palette = ['#4C5BD4', '#3E6BD4', '#2C8FD6', '#E05252', '#7A63CF', '#DE8B2E', '#1F9D62']
   let h = 0
   for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0
   return palette[h % palette.length]
@@ -1721,7 +1721,7 @@ function onAssignChange() {
   animation: ck-fade 0.16s var(--ck-ease) both;
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.22);
+  background: var(--ck-scrim);
   z-index: 80;
   display: grid;
   place-items: center;

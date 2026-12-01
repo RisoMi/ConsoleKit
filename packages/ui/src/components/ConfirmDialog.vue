@@ -62,7 +62,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onDlgKey))
   animation: ck-fade 0.16s var(--ck-ease) both;
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.32);
+  background: var(--ck-scrim);
   backdrop-filter: blur(2px);
   display: grid;
   place-items: center;

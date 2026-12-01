@@ -246,7 +246,7 @@ async function trialRun() {
 }
 
 const CATEGORY_COLORS: Record<string, string> = {
-  构建: '#22867C',
+  构建: '#4C5BD4',
   测试: '#3E6BD4',
   部署: '#2C8FD6',
   脚本: '#E05252',
@@ -896,7 +896,7 @@ function fmtTime(ms: number | null): string {
 .scrim {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.24);
+  background: var(--ck-scrim);
   z-index: 120;
   display: grid;
   place-items: center;

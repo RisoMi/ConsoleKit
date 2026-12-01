@@ -49,7 +49,7 @@
   border-color: transparent;
   color: var(--ck-accent-contrast);
   font-weight: 500;
-  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--ck-accent) 34%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 :where(button.btn.primary:hover:not(:disabled)) {
   background: var(--ck-accent-hover);

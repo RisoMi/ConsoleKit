@@ -73,7 +73,7 @@ defineExpose({ toggle })
 .scrim {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.24);
+  background: var(--ck-scrim);
   z-index: 110;
   display: grid;
   place-items: center;

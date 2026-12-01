@@ -1758,7 +1758,7 @@ watch(
 .scrim {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.22);
+  background: var(--ck-scrim);
   z-index: 80;
   display: grid;
   place-items: center;

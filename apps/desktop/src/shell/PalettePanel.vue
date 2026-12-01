@@ -237,7 +237,7 @@ function isFirstOfGroup(rows: Row[], i: number): boolean {
   animation: ck-fade 0.14s var(--ck-ease) both;
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.24);
+  background: var(--ck-scrim);
   z-index: 120;
   display: flex;
   justify-content: center;

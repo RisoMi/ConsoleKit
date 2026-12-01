@@ -80,7 +80,7 @@ function goDomain(id: string) {
 
 /** tile 首字母色（与 mod-app letterColor 同 palette） */
 function tileColor(name: string): string {
-  const palette = ['#22867C', '#3E6BD4', '#2C8FD6', '#E05252', '#7A63CF', '#DE8B2E', '#1F9D62']
+  const palette = ['#4C5BD4', '#3E6BD4', '#2C8FD6', '#E05252', '#7A63CF', '#DE8B2E', '#1F9D62']
   let h = 0
   for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0
   return palette[h % palette.length]
@@ -309,7 +309,7 @@ function tileColor(name: string): string {
   color: #fff;
   font-size: 18px;
   font-weight: 600;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 2px 6px rgba(16, 24, 40, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 2px 6px rgba(24, 22, 52, 0.16);
 }
 .tile-name {
   font-size: 11px;

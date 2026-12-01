@@ -5,14 +5,18 @@
 import { defineStore } from 'pinia'
 import { configGet, configSet, shellInfo, type ShellInfo } from '@ck/kernel'
 
-/** brief 定稿的七个强调色候选 */
-export const ACCENTS = ['#22867C', '#3E6BD4', '#2C8FD6', '#E05252', '#7A63CF', '#DE8B2E', '#1F9D62'] as const
+/** brief 定稿的七个强调色候选（默认蓝紫，对齐 tokens.css） */
+export const ACCENTS = ['#4C5BD4', '#3E6BD4', '#2C8FD6', '#E05252', '#7A63CF', '#DE8B2E', '#1F9D62'] as const
+
+/** 旧默认青绿——已存该值说明用户从未主动改色，迁移到新默认蓝紫 */
+const LEGACY_ACCENT = '#22867C'
+const DEFAULT_ACCENT = '#4C5BD4'
 
 export type ThemeMode = 'light' | 'dark' | 'auto'
 
 export const useSettingsStore = defineStore('settings', {
   state: () => ({
-    accent: '#22867C' as string,
+    accent: DEFAULT_ACCENT as string,
     /** G-01 外观主题：亮 / 暗 / 跟随系统（brief：tokens 已备暗色令牌组） */
     theme: 'light' as ThemeMode,
     systemDark: false,
@@ -59,7 +63,8 @@ export const useSettingsStore = defineStore('settings', {
           lastPath?: string
           lastPathAt?: number
         }>('settings')
-        if (saved?.accent) this.accent = saved.accent
+        // 主题色迁移：旧默认青绿视为「从未改过」，跟随新默认蓝紫
+        if (saved?.accent && saved.accent.toUpperCase() !== LEGACY_ACCENT) this.accent = saved.accent
         if (saved?.theme) this.theme = saved.theme
         this.lastPath = saved?.lastPath ?? ''
         this.lastPathAt = saved?.lastPathAt ?? 0
