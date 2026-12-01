@@ -301,7 +301,9 @@ const comboView = computed(() => {
 
 /** 单击组合瓦片：多选态 = 整组选中（组合是一个单位）；否则打开弹窗 */
 function onComboClick(n: { combo: ComboRow; members: AppRow[] }) {
-  if (suppressClick) {
+  // 长按收尾 / 拖拽收尾的那次 click 都不该再触发「打开弹窗」
+  const eaten = press.consumeClick()
+  if (suppressClick || eaten) {
     suppressClick = false
     return
   }
@@ -465,18 +467,31 @@ const LONG_PRESS_TOLERANCE = 8 // px，单轴位移超过即取消长按（原�
 const dragIds = ref<number[]>([])
 const dropPill = ref<string | null>(null)
 const dropCardId = ref<number | null>(null)
-const dragGhost = ref<{ x: number; y: number; name: string; color: string } | null>(null)
+const dragGhost = ref<{
+  x: number
+  y: number
+  name: string
+  color: string
+  /** 'combo' = 拖的是整个组合（携带全体成员 id） */
+  kind?: 'app' | 'combo'
+  count?: number
+} | null>(null)
+/** 正在被拖动的组合 id（瓦片淡出，表示它已经「拿在手上」） */
+const dragComboId = ref<number | null>(null)
 let pointerDragging = false
 let dragPointerId: number | null = null
 let dragOrigin: { x: number; y: number } | null = null
 let pressItem: AppRow | null = null
+/** 按下的是组合瓦片时记下它：拖动 / 长按复用同一套手势，只是携带的 id 换成全体成员 */
+let pressCombo: ComboRow | null = null
+let pressComboMembers: AppRow[] = []
 /** 拖拽收尾的 click 要吞掉；长按收尾的 click 由 press.consumeClick() 吞 */
 let suppressClick = false
 
 /** 长按手势：复用原版 app-mgr 的时序（450ms / 8px 容差 / 吞尾随 click 与双击） */
 const press = useLongPress(
   () => {
-    if (!pressItem || drawerOpen.value) return
+    if ((!pressItem && !pressCombo) || drawerOpen.value) return
     // 已在编辑模式时不重置选中集（原版 store.enterEdit 也是幂等的）。
     // 与原版一致：进入编辑态不预选按下的那张，只让整片图标抖动，点选才开始。
     store.enterSelecting()
@@ -519,6 +534,8 @@ function onCardPointerDown(e: PointerEvent, it: AppRow) {
   suppressClick = false
   press.onPointerDown(e)
   pressItem = it
+  pressCombo = null
+  pressComboMembers = []
   dragOrigin = { x: e.clientX, y: e.clientY }
   pointerDragging = false
   dragPointerId = e.pointerId
@@ -527,6 +544,25 @@ function onCardPointerDown(e: PointerEvent, it: AppRow) {
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
   } catch {
     /* 捕获失败也不影响：move/up 仍会派发到命中的元素 */
+  }
+}
+
+/** 组合瓦片按下：与卡片同一套手势，只是「携带的 id」换成整组成员（原版 beginGroupDrag） */
+function onComboPointerDown(e: PointerEvent, n: { combo: ComboRow; members: AppRow[] }) {
+  if (drawerOpen.value || e.button !== 0) return
+  suppressClick = false
+  press.onPointerDown(e)
+  pressItem = null
+  pressCombo = n.combo
+  pressComboMembers = n.members
+  dragOrigin = { x: e.clientX, y: e.clientY }
+  pointerDragging = false
+  dragPointerId = e.pointerId
+  dragIds.value = []
+  try {
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+  } catch {
+    /* noop */
   }
 }
 
@@ -543,24 +579,40 @@ function onCardPointerMove(e: PointerEvent) {
     dropPill.value = hit.catKey
     // 拖到本次没在动的卡上 → 高亮为排序目标（拖一整批时不会落到自己身上）
     dropCardId.value = hit.cardId !== null && !dragIds.value.includes(hit.cardId) ? hit.cardId : null
+    // 组合不能并进组合（同原版「组卡不能并进组卡」）：拖组合时不高亮别的组合
+    dropComboId.value = pressCombo ? null : hit.comboId
     return
   }
-  if (!dragOrigin || !pressItem) return
+  if (!dragOrigin || (!pressItem && !pressCombo)) return
   const dx = e.clientX - dragOrigin.x
   const dy = e.clientY - dragOrigin.y
   if (dx * dx + dy * dy <= DRAG_THRESHOLD * DRAG_THRESHOLD) return
   // 越过阈值 → 取消长按，进入拖拽（先撤定时器，别让按住不动的编辑模式再冒出来）
   press.cancel()
   pointerDragging = true
-  dragIds.value =
-    store.selecting && store.selected.length > 1 && store.selected.includes(pressItem.id)
-      ? [...store.selected]
-      : [pressItem.id]
-  const name = pressItem.name
-  dragGhost.value = { x: e.clientX, y: e.clientY, name, color: letterColor(name) }
+  if (pressCombo) {
+    // 拖组合 = 整组一起走：位置由「组内第一项」决定，所以只要按顺序搬成员即可
+    dragIds.value = pressComboMembers.map((m) => m.id)
+    dragComboId.value = pressCombo.id
+    dragGhost.value = {
+      x: e.clientX,
+      y: e.clientY,
+      name: pressCombo.name,
+      color: pressCombo.color,
+      kind: 'combo',
+      count: dragIds.value.length,
+    }
+  } else if (pressItem) {
+    dragIds.value =
+      store.selecting && store.selected.length > 1 && store.selected.includes(pressItem.id)
+        ? [...store.selected]
+        : [pressItem.id]
+    const name = pressItem.name
+    dragGhost.value = { x: e.clientX, y: e.clientY, name, color: letterColor(name) }
+  }
   const hit = hitTest(e.clientX, e.clientY)
   dropPill.value = hit.catKey
-  dropComboId.value = hit.comboId
+  dropComboId.value = pressCombo ? null : hit.comboId
   dropCardId.value = null
 }
 
@@ -578,6 +630,8 @@ function onCardPointerUp(e: PointerEvent) {
   const comboId = dropComboId.value
   const targetId = dropCardId.value
   const ids = dragIds.value
+  /** 本次拖的是组合：落到别的组合上不做「并入」（整组塞进另一组没有意义） */
+  const fromCombo = pressCombo !== null
   pointerDragging = false
   dragPointerId = null
   dragOrigin = null
@@ -586,14 +640,17 @@ function onCardPointerUp(e: PointerEvent) {
   dropComboId.value = null
   dropCardId.value = null
   dragGhost.value = null
+  dragComboId.value = null
   pressItem = null
+  pressCombo = null
+  pressComboMembers = []
   if (!wasDragging) return
   suppressClick = true // 吞掉拖拽后紧随的 click
   if (catKey) {
     if (catKey === '收藏') for (const id of ids) void store.setFavorite(id, true)
     else if (catKey === '未分类') void store.groupAssign(ids, null)
     else void store.groupAssign(ids, Number(catKey))
-  } else if (comboId !== null) {
+  } else if (comboId !== null && !fromCombo) {
     // 拖到组合瓦片上 = 收进这个组合（已是成员的会被后端忽略）
     void store.comboAssign(ids, comboId).then(() => {
       const c = store.combos.find((x) => x.id === comboId)
@@ -868,6 +925,7 @@ function onAssignChange() {
           :class="{
             checked: store.selecting && n.members.every((m) => store.selected.includes(m.id)),
             wiggle: store.selecting,
+            dragging: dragComboId === n.combo.id,
             'drop-into': dropComboId === n.combo.id,
           }"
           :style="{
@@ -875,7 +933,11 @@ function onAssignChange() {
             '--wiggle-delay': store.selecting ? `${-(idx % 6) * 0.06}s` : '0s',
           }"
           :data-combo-id="n.combo.id"
-          :title="`${n.combo.name} · 组合 · ${comboTotal(n.combo.id)} 项`"
+          :title="`${n.combo.name} · 组合 · ${comboTotal(n.combo.id)} 项（可拖动）`"
+          @pointerdown="onComboPointerDown($event, n)"
+          @pointermove="onCardPointerMove"
+          @pointerup="onCardPointerUp"
+          @pointercancel="onCardPointerUp"
           @click="onComboClick(n)"
           @dblclick.stop="comboOpen = n.combo.id"
           @contextmenu.prevent="!store.selecting && openComboCtxMenu($event, n.combo)"
@@ -1143,25 +1205,42 @@ function onAssignChange() {
             />
           </div>
 
-          <div class="combo-members">
-            <div v-for="m in comboView.members" :key="m.id" class="combo-row" @dblclick="launchFromCombo(m)">
-              <img
-                v-if="store.icons[m.id]"
-                class="combo-row-icon combo-row-img"
-                :src="store.icons[m.id]"
-                alt=""
-                draggable="false"
-              />
-              <span v-else class="combo-row-icon" :style="{ background: letterColor(m.name) }">{{
-                m.name.slice(0, 1)
-              }}</span>
-              <span class="combo-row-name">{{ m.name }}</span>
-              <button class="mini combo-row-out" type="button" @click.stop="removeFromCombo(m.id)">移出</button>
+          <!-- 成员用「图标模式」呈现，与网格里保持一致（不是列表） -->
+          <div class="combo-grid">
+            <div
+              v-for="m in comboView.members"
+              :key="m.id"
+              class="combo-tile"
+              :title="`${m.name}（双击启动）`"
+              @dblclick="launchFromCombo(m)"
+            >
+              <span class="combo-tile-icon">
+                <img
+                  v-if="store.icons[m.id]"
+                  class="combo-tile-img"
+                  :src="store.icons[m.id]"
+                  alt=""
+                  draggable="false"
+                />
+                <span v-else class="combo-tile-letter" :style="{ background: letterColor(m.name) }">{{
+                  m.name.slice(0, 1)
+                }}</span>
+              </span>
+              <span class="combo-tile-name">{{ m.name }}</span>
+              <button
+                class="combo-tile-x"
+                type="button"
+                title="移出组合"
+                aria-label="移出组合"
+                @click.stop="removeFromCombo(m.id)"
+              >
+                ×
+              </button>
             </div>
           </div>
 
           <div class="combo-foot">
-            <span class="combo-hint">双击成员可启动</span>
+            <span class="combo-hint">双击启动 · 悬停 × 移出组合</span>
             <span class="spacer" />
             <button class="mini danger" type="button" @click="dissolveCombo">解散组合</button>
           </div>
@@ -1315,9 +1394,16 @@ function onAssignChange() {
         class="drag-ghost"
         :style="{ left: dragGhost.x + 'px', top: dragGhost.y + 'px' }"
       >
-        <span class="dg-icon" :style="{ background: dragGhost.color }">{{ dragGhost.name.slice(0, 1) }}</span>
+        <span class="dg-icon" :style="{ background: dragGhost.color }">
+          <svg v-if="dragGhost.kind === 'combo'" class="dg-folder" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z" />
+          </svg>
+          <template v-else>{{ dragGhost.name.slice(0, 1) }}</template>
+        </span>
         <span class="dg-name">{{ dragGhost.name }}</span>
-        <span class="dg-hint">拖到分类卡片归类</span>
+        <span class="dg-hint">
+          {{ dragGhost.kind === 'combo' ? `${dragGhost.count} 项 · 拖动整组` : '拖到分类卡片归类' }}
+        </span>
       </div>
     </Teleport>
   </div>
@@ -1540,10 +1626,14 @@ function onAssignChange() {
   outline: 2px dashed #fff;
   outline-offset: -4px;
 }
+/* 拖动中：瓦片淡出，表示这一组已经「拿在手上」 */
+.combo-card.dragging {
+  opacity: 0.45;
+}
 
 /* ===== 组合弹窗 ===== */
 .combo-dialog {
-  width: 420px;
+  width: 460px;
   max-height: min(72vh, 560px);
   border-radius: var(--ck-radius-xl);
   background: var(--ck-panel);
@@ -1630,55 +1720,88 @@ function onAssignChange() {
 .combo-dot:focus-visible {
   box-shadow: var(--ck-focus-ring);
 }
-.combo-members {
+/* 成员图标网格：与外部图标视图同一套语言（图标 + 名称），不是列表 */
+.combo-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  gap: 4px;
+  min-height: 0;
+  max-height: min(46vh, 320px);
+  overflow: auto;
+  padding: 2px;
+}
+.combo-tile {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  min-height: 0;
-  overflow: auto;
-  padding: 2px 0;
-}
-.combo-row {
-  display: flex;
   align-items: center;
-  gap: 10px;
-  height: 38px;
-  padding: 0 8px;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 6px;
   border-radius: var(--ck-radius-m);
+  cursor: default;
 }
-.combo-row:hover {
+.combo-tile:hover {
   background: var(--ck-panel-sunken);
 }
-.combo-row-icon {
-  width: 24px;
-  height: 24px;
+.combo-tile-icon {
+  display: inline-flex;
+  width: 44px;
+  height: 44px;
   flex: none;
-  border-radius: 6px;
+}
+.combo-tile-img {
+  width: 44px;
+  height: 44px;
+  object-fit: contain;
+  background: transparent;
+}
+.combo-tile-letter {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
   display: grid;
   place-items: center;
   color: #fff;
-  font-size: 11px;
-  font-weight: 600;
+  font-size: 18px;
+  font-weight: 500;
 }
-.combo-row-img {
-  background: transparent;
-  object-fit: contain;
-}
-.combo-row-name {
-  flex: 1;
-  min-width: 0;
+.combo-tile-name {
+  max-width: 100%;
   font-size: 12px;
+  line-height: 16px;
   color: var(--ck-on-surface);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.combo-row-out {
+/* 移出组合：悬停出现在瓦片右上角（不常驻，避免一堆 × 抢视线） */
+.combo-tile-x {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 50%;
+  background: var(--ck-line);
+  color: var(--ck-on-surface-2);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
   opacity: 0;
+  transition: opacity 0.12s var(--ck-ease), background 0.12s var(--ck-ease);
 }
-.combo-row:hover .combo-row-out,
-.combo-row-out:focus-visible {
+.combo-tile:hover .combo-tile-x,
+.combo-tile-x:focus-visible {
   opacity: 1;
+}
+.combo-tile-x:hover {
+  background: var(--ck-danger-soft);
+  color: var(--ck-danger);
 }
 .combo-foot {
   display: flex;
@@ -2244,6 +2367,12 @@ function onAssignChange() {
   color: #fff;
   font-weight: 600;
   flex: 0 0 auto;
+}
+/* 拖组合时浮层里画文件夹，和网格里的组合瓦片同语言 */
+.dg-folder {
+  width: 16px;
+  height: 16px;
+  fill: currentColor;
 }
 .dg-name {
   max-width: 160px;
