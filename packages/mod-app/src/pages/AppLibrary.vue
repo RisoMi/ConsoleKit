@@ -314,8 +314,9 @@ let suppressClick = false
 const press = useLongPress(
   () => {
     if (!pressItem || drawerOpen.value) return
-    // 已在编辑模式时不重置选中集（原版 store.enterEdit 也是幂等的）
-    store.enterSelecting(pressItem.id)
+    // 已在编辑模式时不重置选中集（原版 store.enterEdit 也是幂等的）。
+    // 与原版一致：进入编辑态不预选按下的那张，只让整片图标抖动，点选才开始。
+    store.enterSelecting()
   },
   { ms: LONG_PRESS_MS, tolerance: LONG_PRESS_TOLERANCE }
 )
@@ -481,6 +482,20 @@ async function ctxAssignTo(groupId: number | null) {
 }
 
 // ---------------- A-03 多选（长按 450ms 进入；brief 手感参数） ----------------
+/**
+ * 抖动是 transform 动画：按下卡片后卡片边缘会微动，松手时 click 的 target
+ * 可能落到 .grid 上被当成「点了空白」而误退出编辑模式（原版踩过这个坑）。
+ * 判据看按下那一刻落在哪，而不是松手时弹到哪。
+ */
+let pressInBlank = true
+function onGridPointerDown(e: PointerEvent) {
+  const t = e.target as HTMLElement | null
+  pressInBlank = !t?.closest?.('.card')
+}
+function onGridClick() {
+  if (pressInBlank && store.selecting) store.exitSelecting()
+}
+
 function onCardClick(it: AppRow) {
   // 长按收尾的那次 click 属于「进编辑模式」，不能顺手把这张卡又切换一次
   const eaten = press.consumeClick()
@@ -658,18 +673,20 @@ function onAssignChange() {
     <div
       class="grid"
       :data-icon-size="iconSize"
-      @click.self="store.selecting && store.exitSelecting()"
+      @pointerdown="onGridPointerDown"
+      @click.self="onGridClick"
     >
       <div
-        v-for="it in filtered"
+        v-for="(it, idx) in filtered"
         :key="it.id"
         class="card"
         :class="{
           'launch-fx': launchFxId === it.id,
           checked: store.selecting && store.selected.includes(it.id),
-          jitter: store.selecting,
+          wiggle: store.selecting,
           'drop-sort-target': dropCardId === it.id,
         }"
+        :style="store.selecting ? { '--wiggle-delay': `${-(idx % 6) * 0.06}s` } : null"
         :data-app-id="it.id"
         @pointerdown="onCardPointerDown($event, it)"
         @pointermove="onCardPointerMove"
@@ -679,7 +696,6 @@ function onAssignChange() {
         @dblclick="onCardDblClick(it)"
         @contextmenu.prevent="!store.selecting && openCtxMenu($event, it)"
       >
-        <span class="checkbox" :class="{ on: store.selected.includes(it.id) }" v-if="store.selecting" />
         <span class="icon-box">
           <img v-if="store.icons[it.id]" class="icon icon-img" :src="store.icons[it.id]" alt="" draggable="false" />
           <span v-else class="icon" :style="{ background: letterColor(it.name) }">{{ it.name.slice(0, 1) }}</span>
@@ -1054,8 +1070,11 @@ function onAssignChange() {
   gap: 8px;
   padding: 6px 4px;
   cursor: default;
+  /* 选中描边预留透明 outline：不占位、不引起卡片尺寸跳动（对齐 AppMgr .card） */
+  outline: 2px solid transparent;
+  outline-offset: -2px;
   transition: transform 0.14s var(--ck-ease), background 0.15s var(--ck-ease),
-    box-shadow 0.2s var(--ck-ease);
+    box-shadow 0.2s var(--ck-ease), outline-color 0.15s var(--ck-ease);
 }
 .card:hover {
   background: var(--ck-line);
@@ -1067,7 +1086,6 @@ function onAssignChange() {
 .card.selected,
 .card.checked {
   background: var(--ck-accent-soft);
-  border-color: var(--ck-accent);
 }
 /* 双击启动回应：图标本体弹跳 + 中心光环，卡片外壳不动（对齐 AppMgr icon-pop / icon-ring） */
 .card.launch-fx .icon-box::after {
@@ -1188,33 +1206,32 @@ function onAssignChange() {
   outline-offset: 2px;
   color: var(--ck-accent);
 }
-/* A-03 多选：抖动 + 复选 + 选中态 */
-.card.jitter {
-  animation: jitter 300ms var(--ck-ease);
+/* A-03 多选：编辑态抖动 + 选中态（对齐 AppMgr ql-wiggle / .card.selected） */
+/* 用 rotate 而非平移：CSS 动画的 transform 会盖住 :hover 抬升，编辑态就只抖不抬 */
+@keyframes ck-wiggle {
+  0%, 100% { transform: rotate(-1.6deg); }
+  50% { transform: rotate(1.6deg); }
 }
-@keyframes jitter {
-  0%, 100% { transform: translateX(0); }
-  25% { transform: translateX(-2px); }
-  75% { transform: translateX(2px); }
+.card.wiggle {
+  /* 负相位错开：避免所有卡同步抖像一整块在动（原版 -(idx % 6) * 0.06s） */
+  animation: ck-wiggle 0.34s ease-in-out infinite;
+  animation-delay: var(--wiggle-delay, 0s);
+  transform-origin: 50% 42%;
+  will-change: transform;
 }
+/* 选中：沿用 .card 预留的透明 outline，只改颜色 —— 不占位、不引起尺寸跳动 */
 .card.checked {
-  outline: 2px solid var(--ck-accent);
-  outline-offset: 1px;
+  outline-color: var(--ck-accent);
   background: var(--ck-accent-soft);
 }
-.checkbox {
-  position: absolute;
-  top: 6px;
-  left: 6px;
-  width: 16px;
-  height: 16px;
-  border: 1.5px solid var(--ck-line-strong);
-  border-radius: 4px;
-  background: var(--ck-panel);
+.card.checked .card-name {
+  color: var(--ck-on-surface);
 }
-.checkbox.on {
-  background: var(--ck-accent);
-  border-color: var(--ck-accent);
+/* 与原版一致：减少动效偏好下不抖，选中态仍靠描边/底色表达 */
+@media (prefers-reduced-motion: reduce) {
+  .card.wiggle {
+    animation: none;
+  }
 }
 /* 操作条（高 56，跟随内容区宽度） */
 .app-batch-bar {
