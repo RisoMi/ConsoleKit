@@ -193,6 +193,8 @@ watch(
 onMounted(async () => {
   await store.init()
   void registerDrop()
+  window.addEventListener('pointerup', onGlobalPointerUp)
+  window.addEventListener('pointercancel', onGlobalPointerUp)
   // W-02 实体直达：/app?select=ID → 定位并打开编辑抽屉
   const sel = Number(route.query.select ?? 0)
   if (sel) {
@@ -204,6 +206,9 @@ onMounted(async () => {
 onUnmounted(() => {
   unlistenDrop?.()
   unlistenDrop = null
+  window.removeEventListener('pointerup', onGlobalPointerUp)
+  window.removeEventListener('pointercancel', onGlobalPointerUp)
+  clearSnap()
   press.cancel()
 })
 
@@ -211,7 +216,9 @@ onUnmounted(() => {
 const filtered = computed(() =>
   store.items.filter((it) => {
     const catOk =
-      activeCategory.value === '全部' ||
+      // 「全部」不显示系统应用（Win 自带那批只在「系统应用」里出现）
+      (activeCategory.value === '全部' && !it.isSystem) ||
+      (activeCategory.value === '系统应用' && it.isSystem) ||
       (activeCategory.value === '收藏' && it.favorite) ||
       (activeCategory.value === '未分类' && !it.groupId) ||
       (activeCategory.value !== '全部' &&
@@ -467,6 +474,30 @@ const LONG_PRESS_TOLERANCE = 8 // px，单轴位移超过即取消长按（原�
 const dragIds = ref<number[]>([])
 const dropPill = ref<string | null>(null)
 const dropCardId = ref<number | null>(null)
+/** 悬停在某张卡上「停住」的目标：松手就与它合成一个组合（原版吸附成组） */
+const snapCardId = ref<number | null>(null)
+const SNAP_MS = 620
+let snapTimer: ReturnType<typeof setTimeout> | null = null
+/** 开始为某张卡计时，换目标就重新计 */
+function armSnap(id: number | null) {
+  if (snapTimer) {
+    clearTimeout(snapTimer)
+    snapTimer = null
+  }
+  if (snapCardId.value !== null && snapCardId.value !== id) snapCardId.value = null
+  if (id === null) return
+  snapTimer = setTimeout(() => {
+    snapCardId.value = id
+    snapTimer = null
+  }, SNAP_MS)
+}
+function clearSnap() {
+  if (snapTimer) {
+    clearTimeout(snapTimer)
+    snapTimer = null
+  }
+  snapCardId.value = null
+}
 const dragGhost = ref<{
   x: number
   y: number
@@ -506,7 +537,9 @@ const CAT_COLORS = [
 ]
 /** 分类卡片（动态）：全部 + 已建分类 + 未分类 + 收藏 */
 const categoryPills = computed(() => [
-  { key: '全部', label: '全部', count: store.items.length },
+  // 「全部」不含系统应用：那是 Windows 自带的一堆，混进来会把常用应用冲淡
+  { key: '全部', label: '全部', count: store.items.filter((it) => !it.isSystem).length },
+  { key: '系统应用', label: '系统应用', count: store.items.filter((it) => it.isSystem).length },
   ...store.groups.map((g) => ({ key: String(g.id), label: g.name, count: catCount(g.id) })),
   { key: '未分类', label: '未分类', count: store.items.filter((it) => !it.groupId).length },
   { key: '收藏', label: '收藏', count: store.favorites.length },
@@ -578,9 +611,12 @@ function onCardPointerMove(e: PointerEvent) {
     const hit = hitTest(e.clientX, e.clientY)
     dropPill.value = hit.catKey
     // 拖到本次没在动的卡上 → 高亮为排序目标（拖一整批时不会落到自己身上）
-    dropCardId.value = hit.cardId !== null && !dragIds.value.includes(hit.cardId) ? hit.cardId : null
+    const target = hit.cardId !== null && !dragIds.value.includes(hit.cardId) ? hit.cardId : null
+    dropCardId.value = target
     // 组合不能并进组合（同原版「组卡不能并进组卡」）：拖组合时不高亮别的组合
     dropComboId.value = pressCombo ? null : hit.comboId
+    // 在另一张卡上停住 → 吸附成组（分类卡 / 组合瓦片上不停留，语义不同）
+    armSnap(target !== null && !pressCombo && hit.catKey === null && hit.comboId === null ? target : null)
     return
   }
   if (!dragOrigin || (!pressItem && !pressCombo)) return
@@ -590,6 +626,9 @@ function onCardPointerMove(e: PointerEvent) {
   // 越过阈值 → 取消长按，进入拖拽（先撤定时器，别让按住不动的编辑模式再冒出来）
   press.cancel()
   pointerDragging = true
+  // 单张拖动时顺手退出多选态：整片图标抖着被拖，看起来就像界面卡死了
+  if (store.selecting && store.selected.length <= 1) store.exitSelecting()
+  clearSnap()
   if (pressCombo) {
     // 拖组合 = 整组一起走：位置由「组内第一项」决定，所以只要按顺序搬成员即可
     dragIds.value = pressComboMembers.map((m) => m.id)
@@ -629,6 +668,7 @@ function onCardPointerUp(e: PointerEvent) {
   const catKey = dropPill.value
   const comboId = dropComboId.value
   const targetId = dropCardId.value
+  const snapTarget = snapCardId.value
   const ids = dragIds.value
   /** 本次拖的是组合：落到别的组合上不做「并入」（整组塞进另一组没有意义） */
   const fromCombo = pressCombo !== null
@@ -641,6 +681,7 @@ function onCardPointerUp(e: PointerEvent) {
   dropCardId.value = null
   dragGhost.value = null
   dragComboId.value = null
+  clearSnap()
   pressItem = null
   pressCombo = null
   pressComboMembers = []
@@ -662,9 +703,51 @@ function onCardPointerUp(e: PointerEvent) {
         })
       }
     })
+  } else if (snapTarget !== null && !fromCombo) {
+    // 在目标卡上停住了 → 与它合成一个组合（原版「停住成组」手势）
+    const members = [snapTarget, ...ids].filter((v, i, a) => a.indexOf(v) === i)
+    const color = COMBO_COLORS[Math.floor(Math.random() * COMBO_COLORS.length)]
+    void store.comboCreate(members, color).then((c) => {
+      if (!c) {
+        toasts.value?.pushToast({
+          tone: 'error',
+          title: '合并失败',
+          subtitle: '至少需要 2 个应用（拖动时停在目标图标上约 0.6 秒）',
+        })
+        return
+      }
+      toasts.value?.pushToast({
+        tone: 'success',
+        title: '已合并成组合',
+        subtitle: `${c.name} · ${members.length} 项`,
+      })
+    })
   } else if (targetId !== null) {
     reorder(ids, targetId)
   }
+}
+
+/**
+ * 全局兜底：指针捕获失败（setPointerCapture 抛错 / 指针被系统抢走）时，
+ * 元素级 pointerup 收不到 → 拖拽状态会一直挂着（浮层不消失、图标一直抖，像卡死）。
+ * 元素处理器先执行，这里只在「还在拖」时才收尾。
+ */
+function onGlobalPointerUp() {
+  if (!pointerDragging) return
+  pointerDragging = false
+  dragPointerId = null
+  dragOrigin = null
+  dragIds.value = []
+  dropPill.value = null
+  dropComboId.value = null
+  dropCardId.value = null
+  dragGhost.value = null
+  dragComboId.value = null
+  clearSnap()
+  pressItem = null
+  pressCombo = null
+  pressComboMembers = []
+  suppressClick = true
 }
 
 /** 把 moving 里的 id 按现有顺序整体插到 target 前面 */
@@ -961,6 +1044,7 @@ function onAssignChange() {
             checked: store.selecting && store.selected.includes(n.item.id),
             wiggle: store.selecting,
             'drop-sort-target': dropCardId === n.item.id,
+            'drop-merge': snapCardId === n.item.id,
           }"
           :style="store.selecting ? { '--wiggle-delay': `${-(idx % 6) * 0.06}s` } : null"
           :data-app-id="n.item.id"
@@ -1402,7 +1486,7 @@ function onAssignChange() {
         </span>
         <span class="dg-name">{{ dragGhost.name }}</span>
         <span class="dg-hint">
-          {{ dragGhost.kind === 'combo' ? `${dragGhost.count} 项 · 拖动整组` : '拖到分类卡片归类' }}
+          {{ dragGhost.kind === 'combo' ? `${dragGhost.count} 项 · 拖动整组` : '停住可合并 · 拖到分类归类' }}
         </span>
       </div>
     </Teleport>
@@ -2387,6 +2471,12 @@ function onAssignChange() {
 /* 拖拽排序目标：左侧一条强调线 */
 .card.drop-sort-target {
   box-shadow: inset 3px 0 0 var(--ck-accent);
+}
+/* 停住吸附成组：虚线框 + 轻微放大，明确「松手就合并」 */
+.card.drop-merge {
+  outline: 2px dashed var(--ck-accent);
+  outline-offset: -3px;
+  transform: scale(1.04);
 }
 .cat-card-name {
   min-width: 0;

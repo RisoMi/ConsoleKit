@@ -146,10 +146,17 @@ async function commitNew() {
   }
 }
 
-async function deleteDir(d: string) {
+function deleteDir(d: string) {
   const det = store.detail
   if (!det) return
-  if (!window.confirm(`删除文件夹「${d}」？只能删除空文件夹，里面的文件请先删掉。`)) return
+  confirmThen(`删除文件夹「${d}」？`, '只能删除空文件夹，里面的文件请先删掉。', '删除文件夹', () =>
+    void doDeleteDir(d)
+  )
+}
+
+async function doDeleteDir(d: string) {
+  const det = store.detail
+  if (!det) return
   try {
     await ipc('skill', 'dir_delete', { dir: det.dir, name: d })
     await store.openDetail(det.id)
@@ -168,24 +175,62 @@ function errText(e: unknown): string {
 // ---------------- 文件切换 / 增删 ----------------
 /** 待删除文件（确认后删除） */
 const delFile = ref<string | null>(null)
+/** 统一确认框（Tauri 下 window.confirm 会走 plugin:dialog|message，ACL 未授权直接报错） */
+const ask = ref<{ title: string; description: string; confirmText: string; run: () => void } | null>(null)
+function confirmThen(title: string, description: string, confirmText: string, run: () => void) {
+  ask.value = { title, description, confirmText, run }
+}
 
-async function switchFile(name: string) {
-  if (name === activeFile.value) return
-  if (dirty.value) {
-    const ok = window.confirm('当前文件有未保存修改，切换将丢弃，继续？')
-    if (!ok) return
-  }
+/** 当前文件类型：text 可编辑 / image 可预览 / binary 只能外部打开 */
+const activeMeta = computed(() => store.detail?.files.find((f) => f.name === activeFile.value) ?? null)
+const fileKind = computed(() => activeMeta.value?.kind ?? 'text')
+/** 图片预览的 data URL（按需加载，不进列表载荷） */
+const imageUrl = ref<string | null>(null)
+const imageError = ref('')
+
+watch(
+  [activeFile, () => store.detail?.id, fileKind],
+  async () => {
+    imageUrl.value = null
+    imageError.value = ''
+    const d = store.detail
+    if (!d || fileKind.value !== 'image') return
+    try {
+      const r = await ipc<{ dataUrl: string }>('skill', 'file_data_url', {
+        dir: d.dir,
+        name: activeFile.value,
+      })
+      imageUrl.value = r.dataUrl
+    } catch (e) {
+      imageError.value = errText(e)
+    }
+  },
+  { immediate: true }
+)
+
+function doSwitchFile(name: string) {
   activeFile.value = name
-  const d = store.detail
-  const f = d?.files.find((x) => x.name === name)
+  const f = store.detail?.files.find((x) => x.name === name)
   text.value = f?.content ?? ''
   savedText.value = text.value
 }
 
-async function confirmDeleteFile(name: string) {
-  if (!window.confirm(`删除文件「${name}」？删除前会自动整目录备份。`)) return
-  delFile.value = name
-  await deleteFile()
+function switchFile(name: string) {
+  if (name === activeFile.value) return
+  if (dirty.value) {
+    confirmThen('放弃未保存的修改？', `${activeFile.value} 有未保存的修改，切换文件会丢弃它。`, '丢弃并切换', () =>
+      doSwitchFile(name)
+    )
+    return
+  }
+  doSwitchFile(name)
+}
+
+function confirmDeleteFile(name: string) {
+  confirmThen(`删除文件「${name}」？`, '删除前会自动整目录备份，可从备份恢复。', '删除文件', () => {
+    delFile.value = name
+    void deleteFile()
+  })
 }
 
 async function deleteFile() {
@@ -213,6 +258,19 @@ async function save() {
   })
   savedText.value = text.value
   flash('已保存')
+}
+
+/** 在资源管理器中定位当前文件（没有文件名时打开技能目录） */
+async function openInExplorer(mode: 'reveal' | 'open' = 'reveal') {
+  const d = store.detail
+  if (!d) return
+  const rel = activeFile.value
+  const path = rel ? `${d.dir}/${rel}`.replace(/\\/g, '/') : d.dir
+  try {
+    await ipc('app', 'open_path', { path, mode })
+  } catch (e) {
+    treeError.value = errText(e)
+  }
 }
 
 // ---------------- 一键生成 meta.json（对齐原版 SkillHub） ----------------
@@ -395,6 +453,9 @@ async function leaveEditor() {
       <span v-if="dirty" class="dirty-tag">未保存</span>
       <span v-if="notice" class="flash-tag">{{ notice }}</span>
       <span class="spacer" />
+      <button class="btn" type="button" title="在资源管理器中打开当前文件所在位置" @click="openInExplorer('reveal')">
+        打开目录
+      </button>
       <button class="btn" type="button" title="按 Agent 格式生成 *_meta.json" @click="metaOpen = true">
         生成 meta
       </button>
@@ -523,12 +584,32 @@ async function leaveEditor() {
 
       <div class="split" :class="{ 'preview-mode': preview }">
         <textarea
+          v-if="fileKind === 'text'"
           v-model="text"
           class="edit mono"
           spellcheck="false"
           :placeholder="`在此编辑 ${activeFile}`"
         />
-        <div v-if="preview" class="preview md-preview" v-html="previewHtml" />
+        <!-- 图片 / 二进制不在编辑器里硬解：给一句说明 + 用系统默认程序打开 -->
+        <div v-else class="non-text">
+          <img v-if="fileKind === 'image' && imageUrl" class="nt-img" :src="imageUrl" :alt="activeFile" />
+          <div v-else class="nt-icon">{{ fileKind === 'image' ? '🖼' : '📦' }}</div>
+          <div class="nt-title">
+            {{
+              fileKind === 'image'
+                ? imageUrl
+                  ? '图片预览'
+                  : imageError || '正在载入图片…'
+                : '这是二进制文件，无法内联编辑'
+            }}
+          </div>
+          <div class="nt-sub mono">{{ activeFile }} · {{ Math.round((activeMeta?.size ?? 0) / 1024) }} KB</div>
+          <div class="nt-actions">
+            <button class="btn primary" type="button" @click="openInExplorer('open')">用默认程序打开</button>
+            <button class="btn ghost" type="button" @click="openInExplorer('reveal')">在文件夹中显示</button>
+          </div>
+        </div>
+        <div v-if="preview && fileKind === 'text'" class="preview md-preview" v-html="previewHtml" />
       </div>
     </div>
   </div>
@@ -564,6 +645,16 @@ async function leaveEditor() {
       </div>
     </div>
   </Teleport>
+
+  <ConfirmDialog
+    :open="ask !== null"
+    :title="ask?.title ?? ''"
+    :description="ask?.description ?? ''"
+    :confirm-text="ask?.confirmText ?? '确定'"
+    danger
+    @confirm="ask && ask.run(); ask = null"
+    @cancel="ask = null"
+  />
 
   <ConfirmDialog
     :open="confirmLeave"
@@ -907,6 +998,40 @@ async function leaveEditor() {
 }
 .md-preview :deep(code) {
   font-family: var(--ck-mono);
+}
+.non-text {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: var(--ck-panel);
+}
+.nt-img {
+  max-width: min(560px, 82%);
+  max-height: 62%;
+  object-fit: contain;
+  border-radius: var(--ck-radius-m);
+  box-shadow: var(--ck-shadow-e2);
+  background: var(--ck-panel-sunken);
+}
+.nt-icon {
+  font-size: 34px;
+  opacity: 0.5;
+}
+.nt-title {
+  font-size: 13px;
+  color: var(--ck-on-surface);
+}
+.nt-sub {
+  font-size: 11px;
+  color: var(--ck-on-surface-3);
+}
+.nt-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
 }
 .md-preview :deep(blockquote) {
   border-left: 3px solid var(--ck-line-strong);

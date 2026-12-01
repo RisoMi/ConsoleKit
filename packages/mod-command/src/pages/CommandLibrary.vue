@@ -47,34 +47,47 @@ const form = ref({
 
 /** C1 环境管理弹窗 */
 const envOpen = ref(false)
-const envEdit = ref<{ id?: number; name: string; text: string } | null>(null)
+/** 环境变量编辑：一行一个 K-V 输入框，不再让人手写 KEY=VALUE 文本 */
+interface EnvPair {
+  k: string
+  v: string
+}
+const envEdit = ref<{ id?: number; name: string; rows: EnvPair[] } | null>(null)
 
 function openEnvNew() {
-  envEdit.value = { name: '', text: '' }
+  envEdit.value = { name: '', rows: [{ k: '', v: '' }] }
 }
 
 function openEnvEdit(p: { id: number; name: string; vars: string }) {
-  let text = ''
+  let rows: EnvPair[] = []
   try {
     const obj = JSON.parse(p.vars) as Record<string, string>
-    text = Object.entries(obj)
-      .map(([k, v]) => `${k}=${v}`)
-      .join('\n')
+    rows = Object.entries(obj).map(([k, v]) => ({ k, v }))
   } catch {
-    text = ''
+    rows = []
   }
-  envEdit.value = { id: p.id, name: p.name, text }
+  if (rows.length === 0) rows = [{ k: '', v: '' }]
+  envEdit.value = { id: p.id, name: p.name, rows }
 }
 
-/** KEY=VALUE 多行文本 → 对象 */
-function parseEnvText(text: string): Record<string, string> {
+function addEnvRow() {
+  envEdit.value?.rows.push({ k: '', v: '' })
+}
+
+function removeEnvRow(i: number) {
+  const e = envEdit.value
+  if (!e) return
+  e.rows.splice(i, 1)
+  if (e.rows.length === 0) e.rows.push({ k: '', v: '' })
+}
+
+/** K-V 行 → 对象（键为空的整行忽略） */
+function rowsToEnv(rows: EnvPair[]): Record<string, string> {
   const out: Record<string, string> = {}
-  for (const line of text.split('\n')) {
-    const t = line.trim()
-    if (!t || t.startsWith('#')) continue
-    const i = t.indexOf('=')
-    if (i <= 0) continue
-    out[t.slice(0, i).trim()] = t.slice(i + 1).trim()
+  for (const r of rows) {
+    const k = r.k.trim()
+    if (!k) continue
+    out[k] = r.v
   }
   return out
 }
@@ -82,7 +95,7 @@ function parseEnvText(text: string): Record<string, string> {
 async function saveEnv() {
   const e = envEdit.value
   if (!e || !e.name.trim()) return
-  await store.envSave({ id: e.id, name: e.name.trim(), vars: parseEnvText(e.text) })
+  await store.envSave({ id: e.id, name: e.name.trim(), vars: rowsToEnv(e.rows) })
   envEdit.value = null
 }
 
@@ -176,8 +189,18 @@ async function runSelected() {
   await runInTerminal()
 }
 
-/** 应用内终端运行并跳转（默认路径） */
+/** 应用内终端运行并跳转（默认路径）
+ *  ⚠ 默认走**管道模式**（pty=false）：ConPTY 在部分机器上起不来 shell
+ *  （退出码 0xC0000142），那种情况下既没输出也等不到结束事件。
+ *  需要交互的再用「交互终端」按钮显式开 PTY。 */
 async function runInTerminal() {
+  if (!selected.value) return
+  const runId = await store.run(selected.value, undefined, false)
+  void router.push({ path: '/command/terminal', query: { runId: String(runId) } })
+}
+
+/** 显式开 PTY 会话（可交互；机器不支持时后端会回一行提示） */
+async function runInPty() {
   if (!selected.value) return
   const runId = await store.run(selected.value, undefined, true)
   void router.push({ path: '/command/terminal', query: { runId: String(runId) } })
@@ -462,7 +485,10 @@ function fmtTime(ms: number | null): string {
           <div class="spacer2" />
           <div class="actions">
             <button class="btn primary wide" type="button" @click="runSelected">
-              ▶ 运行（应用内终端）
+              ▶ 运行
+            </button>
+            <button class="btn ghost" type="button" @click="runInPty" title="交互式终端（PTY 会话）">
+              交互终端
             </button>
             <button class="btn ghost" type="button" @click="runInSystemTerminal" title="用系统终端打开">
               系统终端
@@ -501,10 +527,18 @@ function fmtTime(ms: number | null): string {
               <span>名称</span>
               <input v-model="envEdit.name" type="text" placeholder="Node 20 开发环境" />
             </label>
-            <label class="field">
-              <span>变量（KEY=VALUE，每行一个）</span>
-              <textarea v-model="envEdit.text" class="env-text mono" placeholder="NODE_ENV=development&#10;API_BASE=http://localhost:3000" />
-            </label>
+            <div class="field">
+              <span>环境变量</span>
+              <div class="kv-list">
+                <div v-for="(row, i) in envEdit.rows" :key="i" class="kv-row">
+                  <input v-model="row.k" class="kv-k mono" type="text" placeholder="KEY" spellcheck="false" />
+                  <span class="kv-eq">=</span>
+                  <input v-model="row.v" class="kv-v mono" type="text" placeholder="value" spellcheck="false" />
+                  <button class="kv-del" type="button" title="删除这一项" @click="removeEnvRow(i)">✕</button>
+                </div>
+                <button class="kv-add" type="button" @click="addEnvRow">＋ 添加变量</button>
+              </div>
+            </div>
             <div class="dialog-actions">
               <button class="mini" type="button" @click="envEdit = null">取消</button>
               <button class="btn primary" type="button" @click="saveEnv">保存</button>
@@ -959,6 +993,66 @@ function fmtTime(ms: number | null): string {
   padding: 0 8px;
   font-size: 12px;
   outline: none;
+}
+.kv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.kv-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.kv-k,
+.kv-v {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--ck-line);
+  border-radius: var(--ck-radius-s);
+  background: var(--ck-panel);
+  color: var(--ck-on-surface);
+  font-size: 11.5px;
+  outline: none;
+}
+.kv-k:focus,
+.kv-v:focus {
+  border-color: var(--ck-accent);
+}
+.kv-eq {
+  color: var(--ck-on-surface-3);
+  font-size: 11px;
+}
+.kv-del {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: var(--ck-radius-s);
+  background: transparent;
+  color: var(--ck-on-surface-3);
+  cursor: pointer;
+}
+.kv-del:hover {
+  background: var(--ck-danger-soft);
+  color: var(--ck-danger);
+}
+.kv-add {
+  align-self: flex-start;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px dashed var(--ck-line-strong);
+  border-radius: var(--ck-radius-s);
+  background: transparent;
+  color: var(--ck-on-surface-2);
+  font-size: 11px;
+  cursor: pointer;
+}
+.kv-add:hover {
+  border-color: var(--ck-accent);
+  color: var(--ck-accent);
 }
 .env-text {
   width: 100%;

@@ -51,7 +51,7 @@ export interface SkillDetail {
   content: string
   updatedAt: number
   syncedFrom: string | null
-  files: Array<{ name: string; size: number; content: string }>
+  files: Array<{ name: string; size: number; content: string; kind: 'text' | 'image' | 'binary' }>
   dirs: string[]
   meta: { fileName: string; data: Record<string, unknown> } | null
 }
@@ -265,7 +265,14 @@ export const useSkillStore = defineStore('skill', {
               content: hit.content,
               updatedAt: hit.updatedAt,
               syncedFrom: hit.syncedFrom,
-              files: [{ name: 'SKILL.md', size: hit.content.length, content: hit.content }],
+              files: [
+                {
+                  name: 'SKILL.md',
+                  size: hit.content.length,
+                  content: hit.content,
+                  kind: 'text' as const,
+                },
+              ],
               dirs: [],
               meta: null,
             }

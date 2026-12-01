@@ -4,8 +4,155 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>ConsoleKit</title>
+    <style>
+      /* 首屏（splash）：纯 CSS，先于 Vue 渲染出现；挂载 + 路由就绪后淡出（见 main.ts） */
+      html,
+      body {
+        margin: 0;
+        background: #0b1020;
+      }
+      #ck-splash {
+        position: fixed;
+        inset: 0;
+        z-index: 9998;
+        display: grid;
+        place-items: center;
+        background:
+          radial-gradient(900px 600px at 50% 38%, rgba(76, 91, 212, 0.28), transparent 62%),
+          radial-gradient(700px 500px at 82% 82%, rgba(0, 166, 140, 0.16), transparent 60%),
+          linear-gradient(160deg, #0b1020 0%, #0e1428 55%, #0b1020 100%);
+        color: #e8ecf8;
+        font-family: 'Segoe UI', system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+        transition:
+          opacity 0.36s ease,
+          transform 0.36s ease;
+      }
+      #ck-splash.is-done {
+        opacity: 0;
+        transform: scale(1.02);
+        pointer-events: none;
+      }
+      .cks-inner {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 16px;
+      }
+      .cks-mark {
+        position: relative;
+        width: 86px;
+        height: 86px;
+        border-radius: 24px;
+        display: grid;
+        place-items: center;
+        background: linear-gradient(155deg, #6d7cf5 0%, #4c5bd4 58%, #3a45b0 100%);
+        box-shadow:
+          0 18px 44px rgba(40, 52, 140, 0.55),
+          inset 0 1px 0 rgba(255, 255, 255, 0.35);
+        animation: cks-breathe 2.4s ease-in-out infinite;
+      }
+      .cks-mark::after {
+        content: '';
+        position: absolute;
+        inset: -10px;
+        border-radius: 32px;
+        border: 1px solid rgba(140, 155, 255, 0.42);
+        animation: cks-ring 2.4s ease-out infinite;
+      }
+      .cks-mark span {
+        font-size: 30px;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        color: #fff;
+        text-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
+      }
+      .cks-title {
+        font-size: 19px;
+        font-weight: 600;
+        letter-spacing: 0.16em;
+        text-transform: uppercase;
+      }
+      .cks-sub {
+        margin-top: -10px;
+        font-size: 11.5px;
+        letter-spacing: 0.34em;
+        color: #8d9bc8;
+        text-transform: uppercase;
+      }
+      .cks-bar {
+        margin-top: 10px;
+        width: 208px;
+        height: 3px;
+        border-radius: 999px;
+        background: rgba(140, 155, 255, 0.16);
+        overflow: hidden;
+      }
+      .cks-bar i {
+        display: block;
+        width: 40%;
+        height: 100%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, transparent, #8b96f5, #00d2b4);
+        animation: cks-slide 1.35s cubic-bezier(0.6, 0, 0.4, 1) infinite;
+      }
+      .cks-status {
+        font-size: 11px;
+        color: #6f7ca6;
+        letter-spacing: 0.08em;
+      }
+      @keyframes cks-breathe {
+        0%,
+        100% {
+          transform: translateY(0) scale(1);
+          box-shadow:
+            0 18px 44px rgba(40, 52, 140, 0.55),
+            inset 0 1px 0 rgba(255, 255, 255, 0.35);
+        }
+        50% {
+          transform: translateY(-3px) scale(1.03);
+          box-shadow:
+            0 24px 58px rgba(60, 78, 200, 0.7),
+            inset 0 1px 0 rgba(255, 255, 255, 0.4);
+        }
+      }
+      @keyframes cks-ring {
+        0% {
+          opacity: 0.6;
+          transform: scale(0.94);
+        }
+        70%,
+        100% {
+          opacity: 0;
+          transform: scale(1.12);
+        }
+      }
+      @keyframes cks-slide {
+        0% {
+          transform: translateX(-105%);
+        }
+        100% {
+          transform: translateX(265%);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .cks-mark,
+        .cks-mark::after,
+        .cks-bar i {
+          animation: none;
+        }
+      }
+    </style>
   </head>
   <body>
+    <div id="ck-splash">
+      <div class="cks-inner">
+        <div class="cks-mark"><span>CK</span></div>
+        <div class="cks-title">ConsoleKit</div>
+        <div class="cks-sub">System Console</div>
+        <div class="cks-bar"><i></i></div>
+        <div class="cks-status">正在初始化…</div>
+      </div>
+    </div>
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

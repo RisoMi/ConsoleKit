@@ -398,6 +398,22 @@ watch(
 
 <template>
   <div class="skill-page">
+    <!-- 扫描进度：后端逐目录推 skill.scan.progress，这里给一条可见的进度带 -->
+    <div v-if="store.scanProgress" class="scan-strip">
+      <span class="ss-text">
+        正在扫描 {{ store.scanProgress.done }} / {{ store.scanProgress.total }}
+        <span class="ss-root mono">{{ store.scanProgress.root }}</span>
+      </span>
+      <span class="ss-bar">
+        <span
+          class="ss-fill"
+          :style="{
+            width: `${Math.min(100, Math.round((store.scanProgress.done / Math.max(1, store.scanProgress.total)) * 100))}%`,
+          }"
+        />
+      </span>
+      <span class="ss-num">{{ store.scanProgress.skills }} 个技能</span>
+    </div>
     <PageHeader
       title="技能"
       :count="`${store.aggregated.length} 个技能`"
@@ -966,6 +982,49 @@ watch(
 </template>
 
 <style scoped>
+.scan-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  margin: 0 0 8px;
+  border: 1px solid var(--ck-line);
+  border-radius: var(--ck-radius-m);
+  background: var(--ck-panel-sunken);
+  font-size: 11px;
+  color: var(--ck-on-surface-2);
+}
+.ss-text {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ss-root {
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ck-on-surface-3);
+}
+.ss-bar {
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--ck-line);
+  overflow: hidden;
+}
+.ss-fill {
+  display: block;
+  height: 100%;
+  background: var(--ck-accent);
+  border-radius: 999px;
+  transition: width 0.2s var(--ck-ease);
+}
+.ss-num {
+  flex: none;
+  color: var(--ck-on-surface-3);
+}
 .skill-page {
   display: flex;
   flex-direction: column;

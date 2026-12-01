@@ -10,3 +10,4 @@ serde_json = { workspace = true }
 rusqlite = { workspace = true }
 # 导出打包 / 导入向导（G-01 ★★）：SKILL.md + 附件打 zip
 czip = { package = "zip", version = "2", default-features = false, features = ["deflate"] }
+base64 = "0.22"

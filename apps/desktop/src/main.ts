@@ -15,8 +15,28 @@ for (const m of registry.all()) {
 }
 
 app.use(pinia)
-app.use(buildRouter())
+const router = buildRouter()
+app.use(router)
 app.mount('#app')
+
+/**
+ * 首屏动画收尾：路由首帧就绪后再撤，且至少停留 SPLASH_MS，
+ * 避免"闪一下就没"的突兀感（启动快的机器也要看得完整）。
+ */
+const SPLASH_MS = 720
+const splashStart = performance.now()
+function dismissSplash() {
+  const el = document.getElementById('ck-splash')
+  if (!el || el.classList.contains('is-done')) return
+  const wait = Math.max(0, SPLASH_MS - (performance.now() - splashStart))
+  window.setTimeout(() => {
+    el.classList.add('is-done')
+    window.setTimeout(() => el.remove(), 420)
+  }, wait)
+}
+void router.isReady().then(dismissSplash)
+// 兜底：万一路由卡住（数据层异常），最多 6s 也要把首屏撤掉，别让人对着动画发呆
+window.setTimeout(dismissSplash, 6000)
 
 // 错误边界（白屏诊断）：渲染错误 / 未捕获异常 / 未处理 rejection 一律可见
 function showFatal(msg: string) {

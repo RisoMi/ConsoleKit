@@ -638,6 +638,18 @@ impl CommandHandle {
 
             let status = child.wait().map_err(|e| KernelError::Module(format!("pty wait: {e}")))?;
             let code: Option<i64> = Some(i64::from(status.exit_code()));
+            // 0xC0000142 = STATUS_DLL_INIT_FAILED：ConPTY 起不来 shell 时就是这个码，
+            // 只给一行「退出码」用户看不懂，补一句可操作的提示。
+            if code == Some(0xC000_0142) {
+                self.bus.publish(
+                    "command.run.output",
+                    &serde_json::json!({
+                        "runId": run_id,
+                        "stream": "err",
+                        "line": "[提示] 交互式终端（ConPTY）在本机启动该 shell 失败，请改用普通运行（管道模式）。"
+                    }),
+                );
+            }
             self.finish_run(run_id, item_id, code);
             Ok(code)
         } else {
@@ -849,7 +861,19 @@ impl CommandHandle {
         let run_id = self.start_run(id)?;
         let handle = self.clone();
         std::thread::spawn(move || {
-            let _ = handle.execute(run_id, id, &params, pty);
+            // 失败必须冒泡成事件：早先 `let _ = execute(...)` 把错误吞了，
+            // 前端永远停在「等待输出…」，用户看到的就是「运行没用」。
+            if let Err(e) = handle.execute(run_id, id, &params, pty) {
+                let msg = match e {
+                    KernelError::Module(s) => s,
+                    other => other.to_string(),
+                };
+                handle.bus.publish(
+                    "command.run.output",
+                    &serde_json::json!({ "runId": run_id, "stream": "err", "line": format!("[启动失败] {msg}") }),
+                );
+                handle.finish_run(run_id, id, None);
+            }
         });
         Ok(serde_json::json!({ "runId": run_id }))
     }

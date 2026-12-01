@@ -57,6 +57,8 @@ interface ListPayload {
 interface RunPayload {
   runId: number
   itemId: number
+  /** 'pty' 交互会话 / 'pipe' 管道执行 */
+  mode?: string
 }
 
 interface OutputPayload {
@@ -87,6 +89,8 @@ export const useCommandStore = defineStore('command', {
     runs: [] as RunRow[],
     /** runId → 输出行（事件流累积，PTY 行已清洗 ANSI） */
     outputs: {} as Record<number, string[]>,
+    /** runId → 'pty' | 'pipe'：终端页据此决定是否显示输入行 */
+    runModes: {} as Record<number, string>,
     /** itemId → 运行中 runId */
     running: {} as Record<number, number>,
     /** 批量执行选择集 + 链进度（C-01 底部操作条） */
@@ -213,7 +217,10 @@ export const useCommandStore = defineStore('command', {
         pty,
       })
       this.running[item.id] = r.runId
-      this.outputs[r.runId] = []
+      // ??= 不能写成 = []：进程可能在 ipc 往返期间就吐了几行，
+      // 直接覆盖会把先到的输出抹掉（表现就是「运行了但没有任何输出」）。
+      this.outputs[r.runId] ??= []
+      this.runModes[r.runId] = pty ? 'pty' : 'pipe'
       return r.runId
     },
 
@@ -267,6 +274,7 @@ export const useCommandStore = defineStore('command', {
       await listenTopic<RunPayload>('command.run.started', (p) => {
         this.running[p.itemId] = p.runId
         this.outputs[p.runId] = this.outputs[p.runId] ?? []
+        if (p.mode) this.runModes[p.runId] = p.mode
       })
       await listenTopic<OutputPayload>('command.run.output', (p) => {
         const lines = (this.outputs[p.runId] ??= [])

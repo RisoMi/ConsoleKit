@@ -22,6 +22,8 @@ const item = computed(() => {
   return run ? store.items.find((it) => it.id === run.itemId) ?? null : null
 })
 const lines = computed(() => store.outputs[runId.value] ?? [])
+/** PTY 会话才显示输入行；管道模式是只读输出 */
+const isPty = computed(() => store.runModes[runId.value] === 'pty')
 
 const input = ref('')
 const outEl = ref<HTMLElement | null>(null)
@@ -79,7 +81,7 @@ async function stopSession() {
         <div v-for="(line, i) in lines" :key="i" class="line">{{ line }}</div>
         <div v-if="lines.length === 0" class="line muted">（等待输出…）</div>
       </div>
-      <div class="input-row">
+      <div v-if="isPty" class="input-row">
         <span class="prompt">$</span>
         <input
           v-model="input"
@@ -89,6 +91,9 @@ async function stopSession() {
           placeholder="输入命令，Enter 发送"
           @keydown.enter="send"
         />
+      </div>
+      <div v-else class="pipe-hint">
+        管道模式：只读输出（需要交互请回列表点「交互终端」）
       </div>
     </div>
   </div>
@@ -142,6 +147,14 @@ async function stopSession() {
 .prompt {
   color: #7ee787;
   font-size: 12px;
+}
+.pipe-hint {
+  flex: none;
+  padding: 10px 16px;
+  background: #12151a;
+  border-top: 1px solid #232a33;
+  color: #6e7784;
+  font-size: 11px;
 }
 .input-row input {
   flex: 1;

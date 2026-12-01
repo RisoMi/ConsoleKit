@@ -16,6 +16,8 @@ export interface AppRow {
   groupId: number | null
   /** 所属组合（网格里收成一个文件夹瓦片）；与分类 groupId 独立 */
   comboId: number | null
+  /** 扫描来自公共开始菜单的 Windows 自带应用（「系统应用」分类） */
+  isSystem: boolean
   lastUsedAt: number | null
   iconPath: string | null
 }

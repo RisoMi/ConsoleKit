@@ -25,6 +25,8 @@ struct AppRow {
     group_id: Option<i64>,
     /// 所属「组合」（把多个应用收成一个文件夹瓦片）；与分类 group_id 相互独立
     combo_id: Option<i64>,
+    /// 扫描时来自公共开始菜单（ProgramData）的「系统自带应用」
+    is_system: bool,
     last_used_at: Option<i64>,
     icon_path: Option<String>,
 }
@@ -84,7 +86,7 @@ impl AppHandle {
         let items: Vec<AppRow> = self.db.with_conn(|conn| {
             let mut stmt = conn
                 .prepare(
-                    "SELECT id, name, path, args, workdir, category, favorite, group_id, combo_id, last_used_at, icon_path
+                    "SELECT id, name, path, args, workdir, category, favorite, group_id, combo_id, is_system, last_used_at, icon_path
                      FROM app_items ORDER BY sort_order ASC, id ASC",
                 )
                 .map_err(|e| KernelError::Db(e.to_string()))?;
@@ -100,8 +102,9 @@ impl AppHandle {
                         favorite: row.get::<_, i64>(6)? != 0,
                         group_id: row.get(7)?,
                         combo_id: row.get(8)?,
-                        last_used_at: row.get(9)?,
-                        icon_path: row.get(10)?,
+                        is_system: row.get::<_, i64>(9)? != 0,
+                        last_used_at: row.get(10)?,
+                        icon_path: row.get(11)?,
                     })
                 })
                 .map_err(|e| KernelError::Db(e.to_string()))?;
@@ -210,6 +213,76 @@ impl AppHandle {
             )
             .map_err(|e| KernelError::Db(e.to_string()))
         })
+    }
+
+    /// 通用「打开路径」（技能编辑器也用）：mode=reveal 在资源管理器中选中，mode=open 用默认程序打开。
+    /// 放在应用域是因为这里已经有 explorer /select 与 ShellExecuteW 的全套跨平台处理。
+    fn open_path(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let raw = str_arg(args, "path")?;
+        let mode = opt_str(args, "mode").unwrap_or_else(|| "reveal".into());
+        let path = normalize_path(&shellexpand_home(&raw));
+        if !Path::new(&path).exists() {
+            return Err(KernelError::Module(format!("路径不存在：{path}")));
+        }
+        let is_file = Path::new(&path).is_file();
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            if mode == "open" {
+                // 默认程序打开：ShellExecuteW 等同双击（不弹控制台）
+                use std::ffi::OsStr;
+                use std::os::windows::ffi::OsStrExt;
+                use windows::core::PCWSTR;
+                use windows::Win32::UI::Shell::ShellExecuteW;
+                use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+                fn wide(s: &str) -> Vec<u16> {
+                    OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+                }
+                let file = wide(&path);
+                let op = wide("open");
+                unsafe {
+                    ShellExecuteW(
+                        None,
+                        PCWSTR(op.as_ptr()),
+                        PCWSTR(file.as_ptr()),
+                        PCWSTR::null(),
+                        PCWSTR::null(),
+                        SW_SHOWNORMAL,
+                    );
+                }
+            } else if is_file {
+                Command::new("explorer")
+                    .raw_arg(format!("/select,\"{path}\""))
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .spawn()
+                    .map_err(|e| KernelError::Module(format!("explorer: {e}")))?;
+            } else {
+                Command::new("explorer")
+                    .arg(&path)
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .spawn()
+                    .map_err(|e| KernelError::Module(format!("explorer: {e}")))?;
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mut c = Command::new("open");
+            if mode != "open" {
+                c.arg("-R");
+            }
+            c.arg(&path).spawn().map_err(|e| KernelError::Module(format!("open: {e}")))?;
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let dir = if is_file {
+                Path::new(&path).parent().map(|p| p.to_path_buf()).unwrap_or_default()
+            } else {
+                Path::new(&path).to_path_buf()
+            };
+            Command::new("xdg-open").arg(dir).spawn().map_err(|e| KernelError::Module(format!("xdg-open: {e}")))?;
+        }
+        Ok(serde_json::json!({ "opened": path, "mode": mode }))
     }
 
     /// 跨平台启动（brief §6：分支逻辑收敛在 kernel 层面语义、实现留在模块）
@@ -501,10 +574,12 @@ impl AppHandle {
                 if dup {
                     skipped += 1;
                 } else {
+                    // 公共开始菜单（ProgramData）来的就是 Windows 自带的「系统应用」
+                    let is_system = path.to_lowercase().contains("\\programdata\\") as i64;
                     handle.db.with_conn(|conn| {
                         conn.execute(
-                            "INSERT INTO app_items (name, path, target_path) VALUES (?1, ?2, ?3)",
-                            rusqlite::params![name, path, target],
+                            "INSERT INTO app_items (name, path, target_path, is_system) VALUES (?1, ?2, ?3, ?4)",
+                            rusqlite::params![name, path, target, is_system],
                         )
                         .map_err(|e| KernelError::Db(e.to_string()))?;
                         Ok(())
@@ -1156,6 +1231,13 @@ const MIGRATIONS: &[(i64, &str)] = &[
     //      掉到 GDI 32×32 兜底（糊）；
     //   ② .lnk 的卷标是 GBK「本地磁盘」时 lnk crate 整文件解析失败，取不到 target → 没有图标。
     (8, "UPDATE app_items SET icon_path = NULL;"),
+    // v9：区分「系统应用」（公共开始菜单 ProgramData 扫进来的 Windows 自带应用），
+    //     老数据按现有 path 回填一次，之后扫描入库时直接写列
+    (
+        9,
+        "ALTER TABLE app_items ADD COLUMN is_system INTEGER NOT NULL DEFAULT 0;
+         UPDATE app_items SET is_system = 1 WHERE lower(path) LIKE '%\\programdata\\%';",
+    ),
 ];
 
 impl DomainModule for AppModule {
@@ -1204,6 +1286,10 @@ impl DomainModule for AppModule {
             wrap("reveal", {
                 let m = self.handle.clone();
                 move |args| m.reveal(&args)
+            }),
+            wrap("open_path", {
+                let m = self.handle.clone();
+                move |args| m.open_path(&args)
             }),
             wrap("group_create", {
                 let m = self.handle.clone();

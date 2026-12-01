@@ -158,6 +158,30 @@ fn read_meta(dir: &Path) -> Option<(String, serde_json::Value)> {
     None
 }
 
+
+/// 从技能的 *_meta.json 里取分类：`category` / `categories[0]` / `tags[0]` 三种写法都认。
+/// 技能包自带的分类比"未分类"有用得多，所以列表里未分类的条目用它兜底。
+fn meta_category(dir: &Path) -> Option<String> {
+    let (_, value) = read_meta(dir)?;
+    let pick = |v: &serde_json::Value| -> Option<String> {
+        let s = v.as_str()?.trim();
+        (!s.is_empty()).then(|| s.to_string())
+    };
+    if let Some(c) = value.get("category").and_then(pick) {
+        return Some(c);
+    }
+    for key in ["categories", "tags"] {
+        if let Some(arr) = value.get(key).and_then(|v| v.as_array()) {
+            for item in arr {
+                if let Some(c) = pick(item) {
+                    return Some(c);
+                }
+            }
+        }
+    }
+    None
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ScannedSkill {
@@ -179,6 +203,8 @@ struct SkillFile {
     name: String,
     size: i64,
     content: String,
+    /// text（可编辑） / image（可预览） / binary（只能外部打开）
+    kind: String,
 }
 
 /// 递归收集某个技能目录的文件（≤512KB 的文本）与子目录。
@@ -193,6 +219,19 @@ fn collect_files(dir: &Path) -> (Vec<SkillFile>, Vec<String>) {
     files.sort_by_key(|a| a.name.to_lowercase());
     dirs.sort_by_key(|a| a.to_lowercase());
     (files, dirs)
+}
+
+/// 文件类型判定：图片可预览、文本可编辑、其余只能外部打开
+fn file_kind(name: &str, bytes: &[u8]) -> &'static str {
+    let ext = name.rsplit('.').next().unwrap_or("").to_lowercase();
+    const IMAGE: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svg"];
+    if IMAGE.contains(&ext.as_str()) {
+        return "image";
+    }
+    if !bytes.contains(&0u8) && std::str::from_utf8(bytes).is_ok() {
+        return "text";
+    }
+    "binary"
 }
 
 /// 递归上限：技能目录一般 1–3 层，超过 6 层的多是自己塞了构建产物
@@ -239,8 +278,15 @@ fn collect_tree(
             if size > MAX_FILE_BYTES {
                 continue;
             }
-            let content = std::fs::read_to_string(&p).unwrap_or_default();
-            files.push(SkillFile { name: rel, size: size as i64, content });
+            let bytes = std::fs::read(&p).unwrap_or_default();
+            let kind = file_kind(&fname, &bytes);
+            // 只有文本才把内容塞进列表里（图片/二进制走按需读取，别把载荷撑爆）
+            let content = if kind == "text" {
+                String::from_utf8_lossy(&bytes).to_string()
+            } else {
+                String::new()
+            };
+            files.push(SkillFile { name: rel, size: size as i64, content, kind: kind.to_string() });
         }
     }
 }
@@ -420,6 +466,15 @@ impl SkillHandle {
                 .map_err(|e| KernelError::Db(e.to_string()))?;
             rows.collect::<Result<Vec<_>, _>>().map_err(|e| KernelError::Db(e.to_string()))
         })?;
+        // 未分类的技能：用 *_meta.json 里声明的分类兜底
+        let mut skills = skills;
+        for row in skills.iter_mut() {
+            if row.category.trim().is_empty() || row.category == "未分类" {
+                if let Some(c) = meta_category(Path::new(&row.dir)) {
+                    row.category = c;
+                }
+            }
+        }
         let sync_at: i64 = self
             .db
             .with_conn(|conn| {
@@ -1381,6 +1436,39 @@ impl SkillHandle {
         Ok(serde_json::json!({ "deleted": rel }))
     }
 
+    /// 读取图片文件并转 data URL（编辑器里内联预览；不把二进制塞进列表）
+    fn file_data_url(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let dir = str_arg(args, "dir")?;
+        let name = str_arg(args, "name")?;
+        if !is_safe_relative(&name) {
+            return Err(KernelError::Module(format!("非法的文件名：{name}")));
+        }
+        let root = PathBuf::from(shellexpand_home(&dir));
+        let path = root.join(&name);
+        if !path.is_file() {
+            return Err(KernelError::Module(format!("文件不存在：{name}")));
+        }
+        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        if size > 8 * 1024 * 1024 {
+            return Err(KernelError::Module("图片超过 8MB，无法内联预览".into()));
+        }
+        let bytes = std::fs::read(&path)
+            .map_err(|e| KernelError::Module(format!("读取失败：{e}")))?;
+        let ext = name.rsplit('.').next().unwrap_or("").to_lowercase();
+        let mime = match ext.as_str() {
+            "svg" => "image/svg+xml",
+            "jpg" | "jpeg" => "image/jpeg",
+            "gif" => "image/gif",
+            "webp" => "image/webp",
+            "bmp" => "image/bmp",
+            "ico" => "image/x-icon",
+            _ => "image/png",
+        };
+        use base64::Engine as _;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        Ok(serde_json::json!({ "dataUrl": format!("data:{mime};base64,{b64}") }))
+    }
+
     /// 编辑器保存：写盘前自动整目录备份（brief S-02/S-03）
     fn save_file(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
         let dir = str_arg(args, "dir")?;
@@ -1659,6 +1747,10 @@ impl DomainModule for SkillModule {
             wrap("save_file", {
                 let m = self.handle.clone();
                 move |args| m.save_file(&args)
+            }),
+            wrap("file_data_url", {
+                let m = self.handle.clone();
+                move |args| m.file_data_url(&args)
             }),
             wrap("dir_create", {
                 let m = self.handle.clone();
@@ -2052,6 +2144,47 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&src);
         let _ = std::fs::remove_dir_all(&dst);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// 分类兜底：*_meta.json 里声明的分类要能顶替「未分类」
+    #[test]
+    fn category_from_meta_json() {
+        let (db, bus, registry, data) = setup();
+        let (tx, rx) = mpsc::channel::<String>();
+        bus.subscribe_all(Box::new(move |t, _p| tx.send(t.to_string()).unwrap()));
+        let root = std::env::temp_dir().join(format!("ck-skill-meta-cat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = make_skill_dir(&root, "gamma", "正文");
+        std::fs::write(
+            dir.join("_meta.json"),
+            r#"{"name":"gamma","category":"写作","tags":["周报"]}"#,
+        )
+        .unwrap();
+
+        registry
+            .call(
+                &db,
+                DomainId::Skill,
+                "scan",
+                serde_json::json!({ "roots": [root.to_string_lossy()] }),
+            )
+            .unwrap();
+        assert!(wait_topic(&rx, "task.done", 3000), "scan done");
+
+        let list = registry.call(&db, DomainId::Skill, "list", serde_json::json!({})).unwrap();
+        let cat = list["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == "gamma")
+            .unwrap()["category"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(cat, "写作", "meta.json 的分类应生效");
+
+        let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&data);
     }
 
