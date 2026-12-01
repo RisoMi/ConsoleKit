@@ -6,7 +6,7 @@
  */
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { PageHeader, FilterBar, ConfirmDialog, ToastStack, Skeleton } from '@ck/ui'
+import { PageHeader, FilterBar, ConfirmDialog, ToastStack, Skeleton, CloseButton } from '@ck/ui'
 import { escStack, onDragDrop, shellPickFile } from '@ck/kernel'
 import { useAppStore } from '../store'
 import { useLongPress } from '../longPress'
@@ -1016,7 +1016,8 @@ function onAssignChange() {
         <aside class="drawer">
           <div class="drawer-head">
             <h2>{{ form.id ? '编辑应用' : '添加应用' }}</h2>
-            <button class="mini" type="button" @click="drawerOpen = false">关闭</button>
+            <span class="spacer" />
+            <CloseButton @close="drawerOpen = false" />
           </div>
           <label class="field">
             <span>名称</span>
@@ -1125,7 +1126,7 @@ function onAssignChange() {
               @blur="renameCombo(comboNameDraft)"
             />
             <span class="combo-meta">{{ comboView.members.length }} 项</span>
-            <button class="mini" type="button" @click="comboOpen = null">关闭</button>
+            <CloseButton @close="comboOpen = null" />
           </div>
 
           <div class="combo-colors">
@@ -1186,7 +1187,7 @@ function onAssignChange() {
           <div class="insp-head">
             <h2>分类管理</h2>
             <span class="spacer" />
-            <button class="mini" type="button" @click="catMgr = false">关闭</button>
+            <CloseButton @close="catMgr = false" />
           </div>
 
           <!-- 新建行 -->
@@ -1920,6 +1921,18 @@ function onAssignChange() {
 .path-row input {
   flex: 1;
   min-width: 0;
+}
+/* 弹窗头部：标题 + 右侧 ×。历史上这里没有 flex 规则，标题与「关闭」会各占一行、按钮掉到左边 */
+.insp-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+}
+.insp-head h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 500;
 }
 .cat-dialog {
   width: 360px;

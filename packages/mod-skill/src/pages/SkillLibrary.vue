@@ -5,7 +5,7 @@
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { PageHeader, ConfirmDialog, ToastStack, Skeleton } from '@ck/ui'
+import { PageHeader, ConfirmDialog, ToastStack, Skeleton, CloseButton } from '@ck/ui'
 import { escStack, shellPickFile, shellPickDir, revealPath } from '@ck/kernel'
 import { useSkillStore, DEMO } from '../store'
 import { renderMarkdown } from '../markdown'
@@ -738,7 +738,7 @@ watch(
             <h2>导入技能包</h2>
             <span class="step-tag">第 {{ wizard.step }} / 2 步</span>
             <span class="spacer" />
-            <button class="mini" type="button" @click="closeWizard">关闭</button>
+            <CloseButton @close="closeWizard" />
           </div>
 
           <template v-if="wizard.step === 2">
@@ -846,7 +846,7 @@ watch(
           <div class="insp-head">
             <h2>{{ { source: '来源管理', category: '分类管理', mark: '标记管理' }[mgr] }}</h2>
             <span class="spacer" />
-            <button class="mini" type="button" @click="mgr = null">关闭</button>
+            <CloseButton @close="mgr = null" />
           </div>
 
           <!-- 来源 -->
@@ -946,7 +946,7 @@ watch(
           <div class="insp-head">
             <h2>回收站</h2>
             <span class="spacer" />
-            <button class="mini" type="button" @click="trashOpen = false">关闭</button>
+            <CloseButton @close="trashOpen = false" />
           </div>
           <div v-if="trashEntries.length === 0" class="hint">回收站是空的。</div>
           <div v-for="e in trashEntries" :key="e.id" class="trash-row">

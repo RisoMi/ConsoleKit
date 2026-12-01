@@ -5,6 +5,7 @@
  */
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { escStack, usePlatform } from '@ck/kernel'
+import { CloseButton } from '@ck/ui'
 
 const open = ref(false)
 const { isMac } = usePlatform()
@@ -59,6 +60,7 @@ defineExpose({ toggle })
           <h2>快捷键</h2>
           <span class="spacer" />
           <span class="hint">按 ? 或 Esc 关闭</span>
+          <CloseButton :size="26" @close="toggle" />
         </div>
         <div v-for="[k, d] in SHORTCUTS" :key="k" class="row">
           <span class="key mono">{{ k }}</span>
@@ -90,7 +92,8 @@ defineExpose({ toggle })
 }
 .head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
+  gap: 8px;
   margin-bottom: 12px;
 }
 .head h2 {

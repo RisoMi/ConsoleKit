@@ -5,7 +5,7 @@
  */
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { PageHeader, FilterBar, ConfirmDialog } from '@ck/ui'
+import { PageHeader, FilterBar, ConfirmDialog, CloseButton } from '@ck/ui'
 import { useCommandStore } from '../store'
 import type { CommandRow } from '../store'
 
@@ -481,7 +481,7 @@ function fmtTime(ms: number | null): string {
           <div class="insp-head">
             <h2>环境管理</h2>
             <span class="spacer" />
-            <button class="mini" type="button" @click="envOpen = false; envEdit = null">关闭</button>
+            <CloseButton @close="envOpen = false; envEdit = null" />
           </div>
 
           <template v-if="!envEdit">
@@ -521,7 +521,7 @@ function fmtTime(ms: number | null): string {
           <div class="insp-head">
             <h2>分类管理</h2>
             <span class="spacer" />
-            <button class="mini" type="button" @click="catOpen = false; catRename = null">关闭</button>
+            <CloseButton @close="catOpen = false; catRename = null" />
           </div>
           <!-- 新增分类 -->
           <div class="cat-new">
