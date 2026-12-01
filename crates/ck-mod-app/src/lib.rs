@@ -963,6 +963,9 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (4, "ALTER TABLE app_items ADD COLUMN target_path TEXT;"),
     // v5：旧抽图标逻辑把透明区填黑，清掉缓存强制用新逻辑（保真 alpha）重抽
     (5, "UPDATE app_items SET icon_path = NULL;"),
+    // v6：旧逻辑只认 PNG 条目、DIB 程序回退 GDI 32×32（模糊）+ 对 lnk 叠箭头；
+    //     新逻辑 DIB→ICO→高清 PNG 且 lnk 不过 GDI，清缓存强制重抽
+    (6, "UPDATE app_items SET icon_path = NULL;"),
 ];
 
 impl DomainModule for AppModule {

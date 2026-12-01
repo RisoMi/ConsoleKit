@@ -1,21 +1,54 @@
-//! 应用图标抽取（Windows）。
-//! 优先：解析 PE 资源里的原始 PNG（保留 alpha，参考原版 AppMgr 的处理方式）；
-//! 回退：SHGetFileInfoW → GetDIBits（对没有 PNG 图标资源的老程序）。
-//! macOS / linux 暂无实现，前端回落到首字母色块。
+//! 应用图标抽取（Windows），对齐原版 AppMgr 的清晰度策略。
+//!
+//! 优先级：
+//!   1) PE 资源直取——PNG 条目原样落盘；只有 DIB 条目时拼成 ICO 再解码为高清 PNG。
+//!      全程不经过 SHGetFileInfoW，因此不会叠加快捷方式小箭头，也不受 32×32 限制。
+//!   2) GDI 兜底——仅对非 .lnk 的真实文件（脚本 / 无图标资源的程序）用 SHGetFileInfoW。
+//!      对 .lnk 一律不走 GDI：SHGetFileInfoW 会给快捷方式叠箭头（用户看到的"小箭头"根因）。
+//! macOS / linux 前端回落到首字母色块。
 
 use std::path::Path;
 
 /// 从可执行文件抽取图标并写 PNG。失败返回 None（前端回落到首字母色块）。
 #[cfg(windows)]
 pub fn extract_png(exe_path: &Path, out_path: &Path) -> Option<()> {
-    // 1) PE 资源直取 PNG：现代 exe 的图标多为 PNG 编码，alpha 通道完整，
-    //    不会出现 GetDIBits 把透明区强制填黑造成的黑底。
-    if let Some(png) = pe_png::extract_png_bytes(exe_path) {
-        std::fs::write(out_path, &png).ok()?;
-        return Some(());
+    // 1) PE 资源直取（PNG 原样 / DIB→ICO→PNG），保真 alpha、高分辨率、无箭头
+    if let Some(bytes) = pe_png::extract_bytes(exe_path) {
+        match bytes {
+            pe_png::IconBytes::Png(png) => {
+                std::fs::write(out_path, &png).ok()?;
+                return Some(());
+            }
+            pe_png::IconBytes::Ico(ico) => {
+                return ico_to_png(&ico, out_path);
+            }
+        }
     }
-    // 2) 回退到系统图标 API
+    // 2) 快捷方式本身绝不过 GDI：SHGetFileInfoW 会叠加快捷方式小箭头
+    if exe_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.eq_ignore_ascii_case("lnk"))
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    // 3) 真文件的 GDI 兜底
     extract_via_gdi(exe_path, out_path)
+}
+
+/// 把拼装的 ICO 解码成最高分辨率 PNG 落盘。
+/// image 的 ICO 解码器会按面积挑最大条目、并把 AND mask 转成 alpha。
+#[cfg(windows)]
+fn ico_to_png(ico: &[u8], out_path: &Path) -> Option<()> {
+    use image::ImageDecoder as _;
+    let decoder = image::codecs::ico::IcoDecoder::new(std::io::Cursor::new(ico)).ok()?;
+    let (w, h) = decoder.dimensions();
+    if w == 0 || h == 0 || w > 1024 || h > 1024 {
+        return None;
+    }
+    let img = image::DynamicImage::from_decoder(decoder).ok()?.to_rgba8();
+    image::save_buffer(out_path, img.as_raw(), img.width(), img.height(), image::ColorType::Rgba8).ok()
 }
 
 #[cfg(windows)]
@@ -110,7 +143,7 @@ unsafe fn hicon_to_png(
         return None;
     }
 
-    // BGRA → RGBA。⚠️ 不要把 alpha=0 无条件改成 255：那会把真正的透明区域
+    // BGRA → RGBA。⚠️ 不要把 alpha=0 无条件改成 255：那会把真正的透明区
     // 变成黑色不透明，正是黑底根因。仅当整幅图 alpha 全为 0（说明位图没有
     // 有效 alpha 通道）时才补 255；否则保留原 alpha。
     for px in buf.as_chunks_mut::<4>().0 {
@@ -132,11 +165,18 @@ pub fn extract_png(_exe_path: &Path, _out_path: &Path) -> Option<()> {
     None
 }
 
-/// Windows：纯 Rust 解析 PE 资源目录，取 RT_GROUP_ICON + RT_ICON 里的原始 PNG。
-/// 零子进程、零 DLL；直接返回 PNG 字节（alpha 完整），由前端 <img> 缩放。
+/// Windows：纯 Rust 解析 PE 资源目录。
+/// - 有 PNG 图标条目：返回原始 PNG 字节（alpha 完整），由浏览器缩放。
+/// - 只有 DIB 条目：拼成 ICO，交给 image 解码器挑最大条目 + 应用 alpha mask。
+/// 零子进程、零 DLL。
 #[cfg(windows)]
 mod pe_png {
     use std::path::Path;
+
+    pub enum IconBytes {
+        Png(Vec<u8>),
+        Ico(Vec<u8>),
+    }
 
     fn u16le(b: &[u8], o: usize) -> Option<u16> {
         Some(u16::from_le_bytes([*b.get(o)?, *b.get(o + 1)?]))
@@ -240,8 +280,8 @@ mod pe_png {
         ))
     }
 
-    /// 返回原始 PNG 字节（alpha 完整）。没有 PNG 图标资源时返回 None，交给 GDI 回退。
-    pub fn extract_png_bytes(path: &Path) -> Option<Vec<u8>> {
+    /// 返回图标字节：优先最大 PNG；否则拼 ICO（含所有 DIB 条目）。
+    pub fn extract_bytes(path: &Path) -> Option<IconBytes> {
         let b = std::fs::read(path).ok()?;
         let pe = u32le(&b, 0x3c)? as usize;
         if b.get(pe..pe + 4)? != b"PE\0\0" {
@@ -270,7 +310,9 @@ mod pe_png {
             return None;
         }
 
-        let mut best: Option<(u64, Vec<u8>)> = None;
+        let mut best_png: Option<(u64, Vec<u8>)> = None;
+        // DIB 条目：(字节, ICO 头里的宽, 高)。0 表示 256（ICO 规范）
+        let mut dibs: Vec<(Vec<u8>, u8, u8)> = Vec::new();
         for i in 0..count {
             let p = 6 + i * 14;
             if p + 14 > group.len() {
@@ -283,11 +325,48 @@ mod pe_png {
             if let Some((w, h)) = png_size(&bytes) {
                 // 挑面积最大的：大图通常更干净，小图常带调色板抖动
                 let score = (w * h) as u64;
-                if best.as_ref().is_none_or(|(s, _)| score > *s) {
-                    best = Some((score, bytes));
+                if best_png.as_ref().is_none_or(|(s, _)| score > *s) {
+                    best_png = Some((score, bytes));
+                }
+            } else if bytes.len() > 40 {
+                // BITMAPINFOHEADER: width@4, height@8（含 AND mask，故 /2）
+                let w = u32le(&bytes, 4).unwrap_or(0);
+                let h = u32le(&bytes, 8).unwrap_or(0) / 2;
+                if w > 0 && h > 0 && w <= 256 && h <= 256 {
+                    // ICO 目录里 0 表示 256
+                    dibs.push((
+                        bytes,
+                        if w == 256 { 0 } else { w as u8 },
+                        if h == 256 { 0 } else { h as u8 },
+                    ));
                 }
             }
         }
-        best.map(|(_, png)| png)
+
+        if let Some((_, png)) = best_png {
+            return Some(IconBytes::Png(png));
+        }
+        if dibs.is_empty() {
+            return None;
+        }
+        // 拼 ICO：ICONDIR(6) + 每个条目 ICONDIRENTRY(16) + 所有 DIB 数据
+        let n = dibs.len();
+        if n > 255 {
+            return None;
+        }
+        let mut ico = vec![0u8, 0, 1, 0, n as u8, 0];
+        let mut cursor = 6 + n * 16;
+        for (blob, w, h) in &dibs {
+            ico.extend_from_slice(&[*w, *h, 0, 0]);
+            ico.extend_from_slice(&1u16.to_le_bytes()); // planes
+            ico.extend_from_slice(&32u16.to_le_bytes()); // bitCount
+            ico.extend_from_slice(&(blob.len() as u32).to_le_bytes());
+            ico.extend_from_slice(&(cursor as u32).to_le_bytes());
+            cursor += blob.len();
+        }
+        for (blob, _, _) in &dibs {
+            ico.extend_from_slice(blob);
+        }
+        Some(IconBytes::Ico(ico))
     }
 }
