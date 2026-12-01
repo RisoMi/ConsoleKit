@@ -22,6 +22,8 @@ struct AppRow {
     category: Option<String>,
     favorite: bool,
     group_id: Option<i64>,
+    /// 所属「组合」（把多个应用收成一个文件夹瓦片）；与分类 group_id 相互独立
+    combo_id: Option<i64>,
     last_used_at: Option<i64>,
     icon_path: Option<String>,
 }
@@ -30,6 +32,14 @@ struct AppRow {
 struct GroupRow {
     id: i64,
     name: String,
+}
+
+/// 组合（文件夹瓦片）：网格里把多个应用收成一格
+#[derive(Debug, Serialize)]
+struct ComboRow {
+    id: i64,
+    name: String,
+    color: String,
 }
 
 pub struct AppModule {
@@ -73,7 +83,7 @@ impl AppHandle {
         let items: Vec<AppRow> = self.db.with_conn(|conn| {
             let mut stmt = conn
                 .prepare(
-                    "SELECT id, name, path, args, workdir, category, favorite, group_id, last_used_at, icon_path
+                    "SELECT id, name, path, args, workdir, category, favorite, group_id, combo_id, last_used_at, icon_path
                      FROM app_items ORDER BY sort_order ASC, id ASC",
                 )
                 .map_err(|e| KernelError::Db(e.to_string()))?;
@@ -88,8 +98,9 @@ impl AppHandle {
                         category: row.get(5)?,
                         favorite: row.get::<_, i64>(6)? != 0,
                         group_id: row.get(7)?,
-                        last_used_at: row.get(8)?,
-                        icon_path: row.get(9)?,
+                        combo_id: row.get(8)?,
+                        last_used_at: row.get(9)?,
+                        icon_path: row.get(10)?,
                     })
                 })
                 .map_err(|e| KernelError::Db(e.to_string()))?;
@@ -108,7 +119,19 @@ impl AppHandle {
             rows.collect::<Result<Vec<_>, _>>()
                 .map_err(|e| KernelError::Db(e.to_string()))
         })?;
-        Ok(serde_json::json!({ "items": items, "groups": groups }))
+        let combos: Vec<ComboRow> = self.db.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT id, name, color FROM app_combos ORDER BY id")
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok(ComboRow { id: row.get(0)?, name: row.get(1)?, color: row.get(2)? })
+                })
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| KernelError::Db(e.to_string()))
+        })?;
+        Ok(serde_json::json!({ "items": items, "groups": groups, "combos": combos }))
     }
 
     fn upsert(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
@@ -148,6 +171,8 @@ impl AppHandle {
         self.db.with_conn(|conn| {
             conn.execute("DELETE FROM app_items WHERE id=?1", [id])
                 .map_err(|e| KernelError::Db(e.to_string()))?;
+            // 删掉的可能是某个组合的成员，剩 1 项时组合就地解散
+            Self::normalize_combos(conn)?;
             Ok(serde_json::json!({ "deleted": id }))
         })
     }
@@ -751,6 +776,131 @@ impl AppHandle {
         })
     }
 
+    // ---------------- 组合（把多个应用收成一个文件夹瓦片） ----------------
+
+    /// 剩余成员不足 2 个的组合就地解散（同原版 normalizeGroups 语义）：
+    /// 一个「文件夹」里只剩一张卡时，不如直接摊回网格。
+    fn normalize_combos(conn: &rusqlite::Connection) -> Result<(), KernelError> {
+        conn.execute(
+            "UPDATE app_items SET combo_id=NULL
+             WHERE combo_id IS NOT NULL
+               AND combo_id IN (SELECT c.id FROM app_combos c
+                                WHERE (SELECT COUNT(*) FROM app_items i WHERE i.combo_id=c.id) < 2)",
+            [],
+        )
+        .map_err(|e| KernelError::Db(e.to_string()))?;
+        conn.execute(
+            "DELETE FROM app_combos
+             WHERE id NOT IN (SELECT combo_id FROM app_items WHERE combo_id IS NOT NULL)",
+            [],
+        )
+        .map_err(|e| KernelError::Db(e.to_string()))?;
+        Ok(())
+    }
+
+    fn combo_ids(args: &serde_json::Value, cmd: &str) -> Result<Vec<i64>, KernelError> {
+        args.get("ids")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
+            .ok_or_else(|| KernelError::Module(format!("{cmd}: missing ids")))
+    }
+
+    /// 新建组合：至少 2 项（1 项会被 normalize_combos 立刻解散，这里直接拒绝）
+    fn combo_create(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let mut ids = Self::combo_ids(args, "combo_create")?;
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.len() < 2 {
+            return Err(KernelError::Module("combo_create: 至少需要 2 个应用".into()));
+        }
+        let color = opt_str(args, "color").unwrap_or_else(|| "#5B7CFA".to_string());
+        self.db.with_conn(|conn| {
+            let name = match opt_str(args, "name") {
+                Some(n) if !n.trim().is_empty() => n.trim().to_string(),
+                _ => {
+                    let used: i64 = conn
+                        .query_row("SELECT COUNT(*) FROM app_combos", [], |r| r.get(0))
+                        .map_err(|e| KernelError::Db(e.to_string()))?;
+                    format!("组合 {}", used + 1)
+                }
+            };
+            conn.execute(
+                "INSERT INTO app_combos (name, color) VALUES (?1, ?2)",
+                rusqlite::params![name, color],
+            )
+            .map_err(|e| KernelError::Db(e.to_string()))?;
+            let cid = conn.last_insert_rowid();
+            for id in &ids {
+                conn.execute(
+                    "UPDATE app_items SET combo_id=?1 WHERE id=?2",
+                    rusqlite::params![cid, id],
+                )
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            }
+            Self::normalize_combos(conn)?;
+            Ok(serde_json::json!({ "id": cid, "name": name, "color": color }))
+        })
+    }
+
+    fn combo_rename(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let id = opt_i64(args, "id")
+            .ok_or_else(|| KernelError::Module("combo_rename: missing id".into()))?;
+        let name = str_arg(args, "name")?;
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE app_combos SET name=?1 WHERE id=?2",
+                rusqlite::params![name.trim(), id],
+            )
+            .map_err(|e| KernelError::Db(e.to_string()))?;
+            Ok(serde_json::json!({ "renamed": id }))
+        })
+    }
+
+    fn combo_color(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let id = opt_i64(args, "id")
+            .ok_or_else(|| KernelError::Module("combo_color: missing id".into()))?;
+        let color = str_arg(args, "color")?;
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE app_combos SET color=?1 WHERE id=?2",
+                rusqlite::params![color, id],
+            )
+            .map_err(|e| KernelError::Db(e.to_string()))?;
+            Ok(serde_json::json!({ "id": id, "color": color }))
+        })
+    }
+
+    /// 并入已有组合（comboId = None 时即「移出组合」）；任一组合剩不到 2 项就地解散
+    fn combo_assign(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let ids = Self::combo_ids(args, "combo_assign")?;
+        let combo_id = opt_i64(args, "comboId");
+        self.db.with_conn(|conn| {
+            for id in &ids {
+                conn.execute(
+                    "UPDATE app_items SET combo_id=?1 WHERE id=?2",
+                    rusqlite::params![combo_id, id],
+                )
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            }
+            Self::normalize_combos(conn)?;
+            Ok(serde_json::json!({ "ok": true, "count": ids.len() }))
+        })
+    }
+
+    /// 解散组合：成员全部摊回网格（不动 items 顺序，所以只是「散开」）
+    fn combo_dissolve(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let id = opt_i64(args, "id")
+            .ok_or_else(|| KernelError::Module("combo_dissolve: missing id".into()))?;
+        self.db.with_conn(|conn| {
+            let n = conn
+                .execute("UPDATE app_items SET combo_id=NULL WHERE combo_id=?1", [id])
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            conn.execute("DELETE FROM app_combos WHERE id=?1", [id])
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            Ok(serde_json::json!({ "dissolved": id, "released": n }))
+        })
+    }
+
     /// 网格拖拽排序落库：ids 顺序即 sort_order（M2 迭代二）
     fn set_order(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
         let ids: Vec<i64> = args
@@ -966,6 +1116,16 @@ const MIGRATIONS: &[(i64, &str)] = &[
     // v6：旧逻辑只认 PNG 条目、DIB 程序回退 GDI 32×32（模糊）+ 对 lnk 叠箭头；
     //     新逻辑 DIB→ICO→高清 PNG 且 lnk 不过 GDI，清缓存强制重抽
     (6, "UPDATE app_items SET icon_path = NULL;"),
+    // v7：组合（文件夹瓦片）——把多个应用收成网格里的一格
+    (
+        7,
+        "CREATE TABLE IF NOT EXISTS app_combos (
+            id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            color TEXT NOT NULL DEFAULT '#5B7CFA'
+        );
+        ALTER TABLE app_items ADD COLUMN combo_id INTEGER REFERENCES app_combos(id);",
+    ),
 ];
 
 impl DomainModule for AppModule {
@@ -1030,6 +1190,26 @@ impl DomainModule for AppModule {
             wrap("group_assign", {
                 let m = self.handle.clone();
                 move |args| m.group_assign(&args)
+            }),
+            wrap("combo_create", {
+                let m = self.handle.clone();
+                move |args| m.combo_create(&args)
+            }),
+            wrap("combo_rename", {
+                let m = self.handle.clone();
+                move |args| m.combo_rename(&args)
+            }),
+            wrap("combo_color", {
+                let m = self.handle.clone();
+                move |args| m.combo_color(&args)
+            }),
+            wrap("combo_assign", {
+                let m = self.handle.clone();
+                move |args| m.combo_assign(&args)
+            }),
+            wrap("combo_dissolve", {
+                let m = self.handle.clone();
+                move |args| m.combo_dissolve(&args)
             }),
             wrap("set_order", {
                 let m = self.handle.clone();
@@ -1378,5 +1558,119 @@ mod tests {
         assert!(r2["dataUrl"].is_null());
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// 组合（文件夹瓦片）：建组 → 并入 → 移出 → 剩 1 项自动解散 → 手动解散
+    #[test]
+    fn combos_lifecycle() {
+        let (db, _bus, registry) = setup();
+        let mut ids = Vec::new();
+        for name in ["A", "B", "C"] {
+            let created = registry
+                .call(
+                    &db,
+                    DomainId::App,
+                    "upsert",
+                    serde_json::json!({ "name": name, "path": format!("~/bin/{name}.app") }),
+                )
+                .unwrap();
+            ids.push(created["id"].as_i64().unwrap());
+        }
+
+        // 少于 2 项直接拒绝（1 项的组合没有意义）
+        let err = registry.call(
+            &db,
+            DomainId::App,
+            "combo_create",
+            serde_json::json!({ "ids": [ids[0]] }),
+        );
+        assert!(err.is_err(), "single item must be rejected");
+
+        let c = registry
+            .call(
+                &db,
+                DomainId::App,
+                "combo_create",
+                serde_json::json!({ "ids": [ids[0], ids[1]], "color": "#00A68C" }),
+            )
+            .unwrap();
+        let cid = c["id"].as_i64().unwrap();
+        assert_eq!(c["name"].as_str(), Some("组合 1"));
+
+        let list = registry.call(&db, DomainId::App, "list", serde_json::json!({})).unwrap();
+        assert_eq!(list["combos"].as_array().unwrap().len(), 1);
+        assert_eq!(list["combos"][0]["color"].as_str(), Some("#00A68C"));
+        let members: Vec<i64> = list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|it| it["comboId"].as_i64() == Some(cid))
+            .map(|it| it["id"].as_i64().unwrap())
+            .collect();
+        assert_eq!(members, vec![ids[0], ids[1]]);
+
+        // 并入第三项
+        registry
+            .call(
+                &db,
+                DomainId::App,
+                "combo_assign",
+                serde_json::json!({ "ids": [ids[2]], "comboId": cid }),
+            )
+            .unwrap();
+        let list = registry.call(&db, DomainId::App, "list", serde_json::json!({})).unwrap();
+        let n = list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|it| it["comboId"].as_i64() == Some(cid))
+            .count();
+        assert_eq!(n, 3);
+
+        // 移出一项 → 仍够 2 项，组合保留
+        registry
+            .call(
+                &db,
+                DomainId::App,
+                "combo_assign",
+                serde_json::json!({ "ids": [ids[2]], "comboId": null }),
+            )
+            .unwrap();
+        let list = registry.call(&db, DomainId::App, "list", serde_json::json!({})).unwrap();
+        assert_eq!(list["combos"].as_array().unwrap().len(), 1);
+
+        // 再移出一项 → 只剩 1 项，组合自动解散
+        registry
+            .call(
+                &db,
+                DomainId::App,
+                "combo_assign",
+                serde_json::json!({ "ids": [ids[1]], "comboId": null }),
+            )
+            .unwrap();
+        let list = registry.call(&db, DomainId::App, "list", serde_json::json!({})).unwrap();
+        assert!(list["combos"].as_array().unwrap().is_empty());
+        assert!(list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|it| it["comboId"].is_null()));
+
+        // 手动解散：新建后 dissolve，成员全部摊回网格
+        let c2 = registry
+            .call(
+                &db,
+                DomainId::App,
+                "combo_create",
+                serde_json::json!({ "ids": [ids[0], ids[1]] }),
+            )
+            .unwrap();
+        let cid2 = c2["id"].as_i64().unwrap();
+        let d = registry
+            .call(&db, DomainId::App, "combo_dissolve", serde_json::json!({ "id": cid2 }))
+            .unwrap();
+        assert_eq!(d["released"].as_i64(), Some(2));
+        let list = registry.call(&db, DomainId::App, "list", serde_json::json!({})).unwrap();
+        assert!(list["combos"].as_array().unwrap().is_empty());
     }
 }

@@ -14,6 +14,8 @@ export interface AppRow {
   category: string | null
   favorite: boolean
   groupId: number | null
+  /** 所属组合（网格里收成一个文件夹瓦片）；与分类 groupId 独立 */
+  comboId: number | null
   lastUsedAt: number | null
   iconPath: string | null
 }
@@ -23,9 +25,17 @@ export interface GroupRow {
   name: string
 }
 
+/** 组合（文件夹瓦片）：网格里把多个应用收成一格 */
+export interface ComboRow {
+  id: number
+  name: string
+  color: string
+}
+
 interface ListPayload {
   items: AppRow[]
   groups: GroupRow[]
+  combos: ComboRow[]
 }
 
 let subscribed = false
@@ -34,6 +44,8 @@ export const useAppStore = defineStore('app', {
   state: () => ({
     items: [] as AppRow[],
     groups: [] as GroupRow[],
+    /** 组合（文件夹瓦片）元数据；成员关系挂在 items[].comboId 上 */
+    combos: [] as ComboRow[],
     /** 最近一次启动闪现（首页/库页的 680ms 启动动效数据源） */
     launching: null as number | null,
     /** A-03 多选态（长按 450ms 进入；Esc / 点空白退出） */
@@ -128,6 +140,7 @@ export const useAppStore = defineStore('app', {
         const data = await ipc<ListPayload>('app', 'list')
         this.items = data.items
         this.groups = data.groups
+        this.combos = data.combos ?? []
       } catch {
         // 非 tauri 运行时静默（空态由 F-04 承接）
       } finally {
@@ -216,6 +229,46 @@ export const useAppStore = defineStore('app', {
 
     async groupAssign(ids: number[], groupId: number | null) {
       await ipc('app', 'group_assign', { ids, groupId })
+      await this.load()
+    },
+
+    // ---------------- 组合（文件夹瓦片） ----------------
+
+    /** 组合成员（按网格顺序） */
+    comboMembers(comboId: number): AppRow[] {
+      return this.items.filter((it) => it.comboId === comboId)
+    },
+
+    /** 新建组合：至少 2 项，否则后端拒绝（返回 null，调用方给提示） */
+    async comboCreate(ids: number[], color?: string): Promise<ComboRow | null> {
+      if (ids.length < 2) return null
+      try {
+        const r = await ipc<ComboRow>('app', 'combo_create', { ids, color })
+        await this.load()
+        return r
+      } catch {
+        return null
+      }
+    },
+
+    async comboRename(id: number, name: string) {
+      await ipc('app', 'combo_rename', { id, name })
+      await this.load()
+    },
+
+    async comboColor(id: number, color: string) {
+      await ipc('app', 'combo_color', { id, color })
+      await this.load()
+    },
+
+    /** 并入组合 / 移出（comboId = null）；成员不足 2 项时后端会自动解散 */
+    async comboAssign(ids: number[], comboId: number | null) {
+      await ipc('app', 'combo_assign', { ids, comboId })
+      await this.load()
+    },
+
+    async comboDissolve(id: number) {
+      await ipc('app', 'combo_dissolve', { id })
       await this.load()
     },
 

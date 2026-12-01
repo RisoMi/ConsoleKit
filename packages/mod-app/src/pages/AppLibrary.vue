@@ -10,7 +10,7 @@ import { PageHeader, FilterBar, ConfirmDialog, ToastStack, Skeleton } from '@ck/
 import { escStack, onDragDrop, shellPickFile } from '@ck/kernel'
 import { useAppStore } from '../store'
 import { useLongPress } from '../longPress'
-import type { AppRow } from '../store'
+import type { AppRow, ComboRow } from '../store'
 
 const router = useRouter()
 const route = useRoute()
@@ -224,6 +224,169 @@ const filtered = computed(() =>
   })
 )
 
+// ---------------- 组合（把多个应用收成一个文件夹瓦片） ----------------
+/** 组合配色：建组时随机取一个，弹窗里可换（与分类色板同源，观感统一） */
+const COMBO_COLORS = [
+  '#5B7CFA', '#00A68C', '#F0913C', '#C1547B',
+  '#7C6BD6', '#4B9CD3', '#8DA34A', '#B5643C',
+]
+/** 打开中的组合弹窗（combo id）；null = 关闭 */
+const comboOpen = ref<number | null>(null)
+/** 拖拽悬停中的组合瓦片（收纳口高亮） */
+const dropComboId = ref<number | null>(null)
+/** 弹窗里的名称草稿（回车 / 失焦提交，避免每敲一个字就落库） */
+const comboNameDraft = ref('')
+watch(comboOpen, (id) => {
+  comboNameDraft.value = id === null ? '' : store.combos.find((c) => c.id === id)?.name ?? ''
+  if (id === null) {
+    escStack.pop('popover-detail')
+  } else {
+    escStack.push('popover-detail', () => {
+      comboOpen.value = null
+    })
+  }
+})
+
+/** 组合总成员数：角标说的是「这一堆一共几项」，不随当前分类过滤变小 */
+function comboTotal(id: number): number {
+  return store.items.filter((it) => it.comboId === id).length
+}
+
+type GridNode =
+  | { kind: 'app'; key: string; item: AppRow }
+  | { kind: 'combo'; key: string; combo: ComboRow; members: AppRow[] }
+
+/**
+ * 网格节点：默认把同一组合折叠成一格（位置 = 组内第一项的排序位置）。
+ * 搜索时**摊平** —— 组里的每一项都必须搜得到；当前过滤下只剩 1 项的组合也摊平，
+ * 画成文件夹却只装一张卡没有意义（与原版 normalizeGroups 的取舍一致）。
+ */
+const nodes = computed<GridNode[]>(() => {
+  const items = filtered.value
+  if (query.value.trim()) {
+    return items.map((it) => ({ kind: 'app' as const, key: `a${it.id}`, item: it }))
+  }
+  const byCombo = new Map<number, AppRow[]>()
+  for (const it of items) {
+    if (it.comboId == null) continue
+    const arr = byCombo.get(it.comboId)
+    if (arr) arr.push(it)
+    else byCombo.set(it.comboId, [it])
+  }
+  const seen = new Set<number>()
+  const out: GridNode[] = []
+  for (const it of items) {
+    if (it.comboId == null) {
+      out.push({ kind: 'app', key: `a${it.id}`, item: it })
+      continue
+    }
+    if (seen.has(it.comboId)) continue
+    seen.add(it.comboId)
+    const members = byCombo.get(it.comboId) ?? []
+    const combo = store.combos.find((c) => c.id === it.comboId)
+    if (!combo || members.length < 2) out.push({ kind: 'app', key: `a${it.id}`, item: it })
+    else out.push({ kind: 'combo', key: `c${combo.id}`, combo, members })
+  }
+  return out
+})
+
+/** 弹窗当前展示的组合（组合被解散时自动为 null，弹窗随之关闭） */
+const comboView = computed(() => {
+  const id = comboOpen.value
+  if (id === null) return null
+  const combo = store.combos.find((c) => c.id === id)
+  if (!combo) return null
+  return { combo, members: store.comboMembers(id) }
+})
+
+/** 单击组合瓦片：多选态 = 整组选中（组合是一个单位）；否则打开弹窗 */
+function onComboClick(n: { combo: ComboRow; members: AppRow[] }) {
+  if (suppressClick) {
+    suppressClick = false
+    return
+  }
+  if (store.selecting) {
+    const ids = n.members.map((m) => m.id)
+    const all = ids.every((id) => store.selected.includes(id))
+    if (all) store.selected = store.selected.filter((id) => !ids.includes(id))
+    else for (const id of ids) if (!store.selected.includes(id)) store.selected.push(id)
+    return
+  }
+  comboOpen.value = n.combo.id
+}
+
+/** 多选工具条「组合」：把选中项收成一个新组合（至少 2 项） */
+async function createComboFromSelection() {
+  const ids = [...store.selected]
+  if (ids.length < 2) return
+  const color = COMBO_COLORS[Math.floor(Math.random() * COMBO_COLORS.length)]
+  const c = await store.comboCreate(ids, color)
+  if (!c) {
+    toasts.value?.pushToast({ tone: 'error', title: '创建组合失败', subtitle: '至少需要选择 2 个应用' })
+    return
+  }
+  store.exitSelecting()
+  toasts.value?.pushToast({ tone: 'success', title: '已创建组合', subtitle: `${c.name} · ${ids.length} 项` })
+}
+
+async function renameCombo(name: string) {
+  const v = comboView.value
+  if (!v) return
+  const to = name.trim()
+  if (!to || to === v.combo.name) return
+  await store.comboRename(v.combo.id, to)
+}
+
+async function setComboColor(color: string) {
+  const v = comboView.value
+  if (!v || v.combo.color === color) return
+  await store.comboColor(v.combo.id, color)
+}
+
+async function dissolveCombo() {
+  const v = comboView.value
+  if (!v) return
+  const n = v.members.length
+  await store.comboDissolve(v.combo.id)
+  comboOpen.value = null
+  toasts.value?.pushToast({ tone: 'info', title: '组合已解散', subtitle: `${n} 个应用已回到应用库` })
+}
+
+/** 弹窗里把某个成员移出组合（剩 1 项时后端会顺手解散，弹窗随 comboView 变 null 自动关） */
+async function removeFromCombo(id: number) {
+  await store.comboAssign([id], null)
+}
+
+/** 弹窗里双击成员 = 启动（和网格里双击应用卡一致） */
+function launchFromCombo(it: AppRow) {
+  playLaunchFx(it.id)
+  void store.launch(it.id)
+}
+
+/** F-02 右键菜单（组合瓦片）：打开 / 解散 */
+const comboCtx = ref<{ x: number; y: number; combo: ComboRow } | null>(null)
+
+function openComboCtxMenu(e: MouseEvent, combo: ComboRow) {
+  comboCtx.value = {
+    x: Math.min(e.clientX, window.innerWidth - 240),
+    y: Math.min(e.clientY, window.innerHeight - 140),
+    combo,
+  }
+}
+
+async function comboCtxRun(action: 'open' | 'dissolve') {
+  const c = comboCtx.value?.combo
+  comboCtx.value = null
+  if (!c) return
+  if (action === 'open') {
+    comboOpen.value = c.id
+    return
+  }
+  const n = comboTotal(c.id)
+  await store.comboDissolve(c.id)
+  toasts.value?.pushToast({ tone: 'info', title: '组合已解散', subtitle: `${n} 个应用已回到应用库` })
+}
+
 // ---------------- A-02 抽屉 ----------------
 function openEditor(item?: AppRow) {
   form.value = item
@@ -334,14 +497,20 @@ const categoryPills = computed(() => [
   { key: '收藏', label: '收藏', count: store.favorites.length },
 ].map((c, i) => ({ ...c, color: CAT_COLORS[i % CAT_COLORS.length] })))
 
-/** 命中检测：光标下的分类卡片 key（「全部」不接收归类）；拖到卡片上返回其 id 用于排序 */
-function hitTest(x: number, y: number): { catKey: string | null; cardId: number | null } {
+/** 命中检测：分类卡（归类）/ 组合瓦片（收进组合）/ 应用卡（排序） */
+function hitTest(x: number, y: number): {
+  catKey: string | null
+  cardId: number | null
+  comboId: number | null
+} {
   const el = document.elementFromPoint(x, y) as HTMLElement | null
   const cat = el?.closest('[data-cat-key]') as HTMLElement | null
+  const combo = el?.closest('[data-combo-id]') as HTMLElement | null
   const card = el?.closest('[data-app-id]') as HTMLElement | null
   const catKey = cat?.dataset.catKey ?? null
   const cardId = card?.dataset.appId ? Number(card.dataset.appId) : null
-  return { catKey: catKey === '全部' ? null : catKey, cardId }
+  const comboId = combo?.dataset.comboId ? Number(combo.dataset.comboId) : null
+  return { catKey: catKey === '全部' ? null : catKey, cardId, comboId }
 }
 
 /** 按下即捕获指针：即便光标移出卡片（分类区/另一张卡）也能持续收到 move/up */
@@ -391,6 +560,7 @@ function onCardPointerMove(e: PointerEvent) {
   dragGhost.value = { x: e.clientX, y: e.clientY, name, color: letterColor(name) }
   const hit = hitTest(e.clientX, e.clientY)
   dropPill.value = hit.catKey
+  dropComboId.value = hit.comboId
   dropCardId.value = null
 }
 
@@ -405,6 +575,7 @@ function onCardPointerUp(e: PointerEvent) {
   }
   const wasDragging = pointerDragging
   const catKey = dropPill.value
+  const comboId = dropComboId.value
   const targetId = dropCardId.value
   const ids = dragIds.value
   pointerDragging = false
@@ -412,6 +583,7 @@ function onCardPointerUp(e: PointerEvent) {
   dragOrigin = null
   dragIds.value = []
   dropPill.value = null
+  dropComboId.value = null
   dropCardId.value = null
   dragGhost.value = null
   pressItem = null
@@ -421,6 +593,18 @@ function onCardPointerUp(e: PointerEvent) {
     if (catKey === '收藏') for (const id of ids) void store.setFavorite(id, true)
     else if (catKey === '未分类') void store.groupAssign(ids, null)
     else void store.groupAssign(ids, Number(catKey))
+  } else if (comboId !== null) {
+    // 拖到组合瓦片上 = 收进这个组合（已是成员的会被后端忽略）
+    void store.comboAssign(ids, comboId).then(() => {
+      const c = store.combos.find((x) => x.id === comboId)
+      if (c) {
+        toasts.value?.pushToast({
+          tone: 'success',
+          title: '已收进组合',
+          subtitle: `${c.name} · ${comboTotal(comboId)} 项`,
+        })
+      }
+    })
   } else if (targetId !== null) {
     reorder(ids, targetId)
   }
@@ -676,42 +860,81 @@ function onAssignChange() {
       @pointerdown="onGridPointerDown"
       @click.self="onGridClick"
     >
-      <div
-        v-for="(it, idx) in filtered"
-        :key="it.id"
-        class="card"
-        :class="{
-          'launch-fx': launchFxId === it.id,
-          checked: store.selecting && store.selected.includes(it.id),
-          wiggle: store.selecting,
-          'drop-sort-target': dropCardId === it.id,
-        }"
-        :style="store.selecting ? { '--wiggle-delay': `${-(idx % 6) * 0.06}s` } : null"
-        :data-app-id="it.id"
-        @pointerdown="onCardPointerDown($event, it)"
-        @pointermove="onCardPointerMove"
-        @pointerup="onCardPointerUp"
-        @pointercancel="onCardPointerUp"
-        @click="onCardClick(it)"
-        @dblclick="onCardDblClick(it)"
-        @contextmenu.prevent="!store.selecting && openCtxMenu($event, it)"
-      >
-        <span class="icon-box">
-          <img v-if="store.icons[it.id]" class="icon icon-img" :src="store.icons[it.id]" alt="" draggable="false" />
-          <span v-else class="icon" :style="{ background: letterColor(it.name) }">{{ it.name.slice(0, 1) }}</span>
-        </span>
-        <span class="card-name">{{ it.name }}</span>
-        <button
-          v-if="!store.selecting"
-          class="star"
-          :class="{ on: it.favorite }"
-          type="button"
-          title="收藏"
-          @click.stop="store.setFavorite(it.id, !it.favorite)"
+      <!-- 组合瓦片：彩色圆角方块 + 白色文件夹图形 + 数量角标，和应用图标一眼能分开 -->
+      <template v-for="(n, idx) in nodes" :key="n.key">
+        <div
+          v-if="n.kind === 'combo'"
+          class="card combo-card"
+          :class="{
+            checked: store.selecting && n.members.every((m) => store.selected.includes(m.id)),
+            wiggle: store.selecting,
+            'drop-into': dropComboId === n.combo.id,
+          }"
+          :style="{
+            '--combo-color': n.combo.color,
+            '--wiggle-delay': store.selecting ? `${-(idx % 6) * 0.06}s` : '0s',
+          }"
+          :data-combo-id="n.combo.id"
+          :title="`${n.combo.name} · 组合 · ${comboTotal(n.combo.id)} 项`"
+          @click="onComboClick(n)"
+          @dblclick.stop="comboOpen = n.combo.id"
+          @contextmenu.prevent="!store.selecting && openComboCtxMenu($event, n.combo)"
         >
-          ★
-        </button>
-      </div>
+          <span class="icon-box combo-box">
+            <span class="combo-stack" aria-hidden="true" />
+            <span class="combo-face">
+              <svg class="combo-folder" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z" />
+              </svg>
+            </span>
+            <span class="combo-count">{{ comboTotal(n.combo.id) }}</span>
+          </span>
+          <span class="card-name">{{ n.combo.name }}</span>
+        </div>
+        <div
+          v-else
+          class="card"
+          :class="{
+            'launch-fx': launchFxId === n.item.id,
+            checked: store.selecting && store.selected.includes(n.item.id),
+            wiggle: store.selecting,
+            'drop-sort-target': dropCardId === n.item.id,
+          }"
+          :style="store.selecting ? { '--wiggle-delay': `${-(idx % 6) * 0.06}s` } : null"
+          :data-app-id="n.item.id"
+          @pointerdown="onCardPointerDown($event, n.item)"
+          @pointermove="onCardPointerMove"
+          @pointerup="onCardPointerUp"
+          @pointercancel="onCardPointerUp"
+          @click="onCardClick(n.item)"
+          @dblclick="onCardDblClick(n.item)"
+          @contextmenu.prevent="!store.selecting && openCtxMenu($event, n.item)"
+        >
+          <span class="icon-box">
+            <img
+              v-if="store.icons[n.item.id]"
+              class="icon icon-img"
+              :src="store.icons[n.item.id]"
+              alt=""
+              draggable="false"
+            />
+            <span v-else class="icon" :style="{ background: letterColor(n.item.name) }">{{
+              n.item.name.slice(0, 1)
+            }}</span>
+          </span>
+          <span class="card-name">{{ n.item.name }}</span>
+          <button
+            v-if="!store.selecting"
+            class="star"
+            :class="{ on: n.item.favorite }"
+            type="button"
+            title="收藏"
+            @click.stop="store.setFavorite(n.item.id, !n.item.favorite)"
+          >
+            ★
+          </button>
+        </div>
+      </template>
       <div class="card add" @click="openEditor()">
         <span class="plus">＋</span>
         <span class="card-name muted">添加应用</span>
@@ -745,6 +968,16 @@ function onAssignChange() {
         {{ store.selected.length === filtered.length ? '取消全选' : '全选' }}
       </button>
       <span class="batch-count">已选 {{ store.selected.length }} 项</span>
+      <!-- 组合：把选中项收成一个文件夹瓦片（少于 2 项没有意义，禁用） -->
+      <button
+        class="mini"
+        type="button"
+        :disabled="store.selected.length < 2"
+        :title="store.selected.length < 2 ? '至少选择 2 个应用才能组合' : '把选中的应用收成一个组合'"
+        @click="createComboFromSelection"
+      >
+        组合
+      </button>
       <select class="assign" :value="assignTarget" @change="onAssignChange" :disabled="store.selected.length === 0">
         <option value="">归类…</option>
         <option v-for="g in store.groups" :key="g.id" :value="String(g.id)">{{ g.name }}</option>
@@ -856,6 +1089,84 @@ function onAssignChange() {
       @confirm="batchRemoveYes"
       @cancel="confirmBatchRemove = false"
     />
+
+    <!-- 组合右键菜单：打开 / 解散（重命名与换色在弹窗里做，入口不重复） -->
+    <Teleport to="body">
+      <div
+        v-if="comboCtx"
+        class="ctx-scrim"
+        @click="comboCtx = null"
+        @contextmenu.prevent="comboCtx = null"
+      >
+        <div class="ctx-menu" :style="{ left: `${comboCtx.x}px`, top: `${comboCtx.y}px` }">
+          <button class="ctx-item" type="button" @click="comboCtxRun('open')">打开组合</button>
+          <button class="ctx-item danger" type="button" @click="comboCtxRun('dissolve')">解散组合…</button>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- 组合弹窗：点文件夹瓦片浮起的小窗（改名 / 换色 / 移出成员 / 解散） -->
+    <Teleport to="body">
+      <div v-if="comboView" class="scrim" @click.self="comboOpen = null">
+        <div class="combo-dialog" :style="{ '--combo-color': comboView.combo.color }">
+          <div class="combo-head">
+            <span class="combo-badge" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <path d="M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z" />
+              </svg>
+            </span>
+            <input
+              v-model="comboNameDraft"
+              class="combo-name"
+              type="text"
+              maxlength="24"
+              title="改名后回车"
+              @keydown.enter.prevent="renameCombo(comboNameDraft)"
+              @blur="renameCombo(comboNameDraft)"
+            />
+            <span class="combo-meta">{{ comboView.members.length }} 项</span>
+            <button class="mini" type="button" @click="comboOpen = null">关闭</button>
+          </div>
+
+          <div class="combo-colors">
+            <span class="combo-colors-label">颜色</span>
+            <button
+              v-for="c in COMBO_COLORS"
+              :key="c"
+              class="combo-dot"
+              :class="{ on: comboView.combo.color === c }"
+              :style="{ background: c }"
+              type="button"
+              :title="c"
+              @click="setComboColor(c)"
+            />
+          </div>
+
+          <div class="combo-members">
+            <div v-for="m in comboView.members" :key="m.id" class="combo-row" @dblclick="launchFromCombo(m)">
+              <img
+                v-if="store.icons[m.id]"
+                class="combo-row-icon combo-row-img"
+                :src="store.icons[m.id]"
+                alt=""
+                draggable="false"
+              />
+              <span v-else class="combo-row-icon" :style="{ background: letterColor(m.name) }">{{
+                m.name.slice(0, 1)
+              }}</span>
+              <span class="combo-row-name">{{ m.name }}</span>
+              <button class="mini combo-row-out" type="button" @click.stop="removeFromCombo(m.id)">移出</button>
+            </div>
+          </div>
+
+          <div class="combo-foot">
+            <span class="combo-hint">双击成员可启动</span>
+            <span class="spacer" />
+            <button class="mini danger" type="button" @click="dissolveCombo">解散组合</button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
 
     <!-- 删除分类确认：成员应用回到未分类 -->
     <ConfirmDialog
@@ -1161,6 +1472,220 @@ function onAssignChange() {
 }
 .card-sub {
   font-size: 10px;
+  color: var(--ck-on-surface-3);
+}
+
+/* ===== 组合瓦片（文件夹）：与应用图标一眼分开 ===== */
+.combo-card {
+  cursor: pointer;
+}
+.combo-box {
+  /* 与普通图标同尺寸，网格节奏不变 */
+  border-radius: calc(var(--icon-size) * 0.27);
+}
+/* 后面那一层「纸」：暗示这里是一叠东西，而不是单个应用 */
+.combo-stack {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--combo-color) 46%, var(--ck-panel));
+  transform: translate(10%, 10%) scale(0.9);
+  opacity: 0.72;
+}
+.combo-face {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  background: linear-gradient(
+    160deg,
+    color-mix(in srgb, var(--combo-color) 78%, #fff) 0%,
+    var(--combo-color) 64%
+  );
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.34), 0 2px 6px rgba(20, 24, 60, 0.22);
+  transition: filter 0.15s var(--ck-ease);
+}
+.combo-folder {
+  width: 52%;
+  height: 52%;
+  fill: currentColor;
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.2));
+}
+/* 数量角标：底色跟面板走、字跟正文走 —— 亮暗主题下都压得住彩色方块 */
+.combo-count {
+  position: absolute;
+  top: -5px;
+  right: -7px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--ck-panel);
+  color: var(--ck-on-surface);
+  border: 1px solid var(--ck-line-strong);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  box-shadow: var(--ck-shadow-e1);
+}
+.combo-card:hover .combo-face {
+  filter: brightness(1.05);
+}
+.combo-card.drop-into .combo-face {
+  outline: 2px dashed #fff;
+  outline-offset: -4px;
+}
+
+/* ===== 组合弹窗 ===== */
+.combo-dialog {
+  width: 420px;
+  max-height: min(72vh, 560px);
+  border-radius: var(--ck-radius-xl);
+  background: var(--ck-panel);
+  border: 1px solid var(--ck-line-strong);
+  box-shadow: var(--ck-shadow-e3);
+  padding: 18px 20px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.combo-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.combo-badge {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  background: linear-gradient(
+    160deg,
+    color-mix(in srgb, var(--combo-color) 78%, #fff) 0%,
+    var(--combo-color) 64%
+  );
+  box-shadow: var(--ck-shadow-e1);
+}
+.combo-badge svg {
+  width: 18px;
+  height: 18px;
+  fill: currentColor;
+}
+.combo-name {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  border: 1px solid transparent;
+  border-radius: var(--ck-radius-m);
+  background: transparent;
+  color: var(--ck-on-surface);
+  font-size: 15px;
+  font-weight: 600;
+  font-family: var(--ck-font);
+  padding: 0 8px;
+  outline: none;
+}
+.combo-name:hover {
+  border-color: var(--ck-line);
+}
+.combo-name:focus {
+  border-color: var(--ck-accent);
+  background: var(--ck-panel-sunken);
+}
+.combo-meta {
+  flex: none;
+  font-size: 11px;
+  color: var(--ck-on-surface-3);
+}
+.combo-colors {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.combo-colors-label {
+  font-size: 11px;
+  color: var(--ck-on-surface-3);
+}
+.combo-dot {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  background-clip: padding-box;
+  cursor: pointer;
+  outline: none;
+}
+.combo-dot.on {
+  border-color: var(--ck-on-surface);
+}
+.combo-dot:focus-visible {
+  box-shadow: var(--ck-focus-ring);
+}
+.combo-members {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  overflow: auto;
+  padding: 2px 0;
+}
+.combo-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 38px;
+  padding: 0 8px;
+  border-radius: var(--ck-radius-m);
+}
+.combo-row:hover {
+  background: var(--ck-panel-sunken);
+}
+.combo-row-icon {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+}
+.combo-row-img {
+  background: transparent;
+  object-fit: contain;
+}
+.combo-row-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--ck-on-surface);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.combo-row-out {
+  opacity: 0;
+}
+.combo-row:hover .combo-row-out,
+.combo-row-out:focus-visible {
+  opacity: 1;
+}
+.combo-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.combo-hint {
+  font-size: 11px;
   color: var(--ck-on-surface-3);
 }
 .star {
