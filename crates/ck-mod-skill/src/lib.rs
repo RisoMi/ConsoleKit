@@ -1712,7 +1712,10 @@ mod tests {
         let detail = registry
             .call(&db, DomainId::Skill, "detail", serde_json::json!({ "id": id }))
             .unwrap();
-        assert!(detail["content"].as_str().unwrap().contains("SKILL") || detail["content"].as_str().unwrap().len() > 0);
+        assert!(
+            detail["content"].as_str().unwrap().contains("SKILL")
+                || !detail["content"].as_str().unwrap().is_empty()
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }
