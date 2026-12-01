@@ -1,13 +1,15 @@
 <script setup lang="ts">
 /**
- * S-03 技能编辑器（全屏）：48 工具条（返回 / 文件名 / 脏标记 / 保存 / 预览切换）+ 左右分栏。
+ * S-03 技能编辑器（全屏）：48 工具条（返回 / 文件名 / 脏标记 / 生成 meta / 保存 / 预览）+ 左右分栏。
+ * 左侧是**目录树**（对齐原版 SkillHub）：按文件夹分组、可折叠、可在任意层新建子文件夹、
+ * 可删空文件夹；顶部两个入口分别「新建文件 / 新建文件夹」。
  * ⌘/Ctrl+S 保存（写盘前自动整目录备份，brief S-02/S-03）；未保存离开二次确认；
  * Esc 先退预览再退编辑器（brief §7 Esc 栈顺序）。
  */
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ConfirmDialog } from '@ck/ui'
-import { escStack } from '@ck/kernel'
+import { ConfirmDialog, CloseButton } from '@ck/ui'
+import { escStack, ipc } from '@ck/kernel'
 import { useSkillStore } from '../store'
 import { renderMarkdown } from '../markdown'
 
@@ -57,9 +59,113 @@ onUnmounted(() => {
   escStack.pop('full-editor')
 })
 
-/** S2 文件栏：新建文件 */
-const newFileOpen = ref(false)
-const newFileName = ref('')
+// ---------------- 目录树 ----------------
+/** 折叠状态：相对目录 → 是否折叠（默认全部展开） */
+const collapsed = ref<Record<string, boolean>>({})
+/** 新建态：kind + 父目录（'' = 根）；执行完清空 */
+const newMode = ref<{ kind: 'file' | 'dir'; parent: string } | null>(null)
+const newName = ref('')
+/** 新建输入框（创建后自动聚焦，子文件夹预填 `parent/` 时光标落在末尾） */
+const newInput = ref<HTMLInputElement | null>(null)
+/** 目录操作失败的提示（显示在侧栏底部，不弹窗打断编辑） */
+const treeError = ref('')
+/** 工具条右上角的一次性提示（保存 / 生成 meta 的反馈） */
+const notice = ref('')
+let noticeTimer: ReturnType<typeof setTimeout> | null = null
+function flash(msg: string) {
+  notice.value = msg
+  if (noticeTimer) clearTimeout(noticeTimer)
+  noticeTimer = setTimeout(() => (notice.value = ''), 2600)
+}
+
+const files = computed(() => store.detail?.files ?? [])
+const dirs = computed(() => store.detail?.dirs ?? [])
+const topFiles = computed(() => files.value.filter((f) => !f.name.includes('/')))
+/** 目录层级：用缩进表达父子关系（后端给的是完整相对路径，如 references/drafts） */
+function depthOf(d: string): number {
+  return d.split('/').length - 1
+}
+/** 直接挂在某个目录下的文件（不含更深层） */
+function filesIn(d: string) {
+  return files.value.filter((f) => {
+    if (!f.name.startsWith(d + '/')) return false
+    return !f.name.slice(d.length + 1).includes('/')
+  })
+}
+function toggleDir(d: string) {
+  collapsed.value = { ...collapsed.value, [d]: !collapsed.value[d] }
+}
+
+/** 打开新建输入：子文件夹会把父路径预填好，光标落在末尾，接着打字即可 */
+function startNew(kind: 'file' | 'dir', parent = '') {
+  treeError.value = ''
+  newMode.value = { kind, parent }
+  newName.value = parent ? `${parent}/` : ''
+  void nextTick(() => {
+    const el = newInput.value
+    if (!el) return
+    el.focus()
+    el.setSelectionRange(el.value.length, el.value.length)
+  })
+}
+
+function cancelNew() {
+  newMode.value = null
+  newName.value = ''
+  treeError.value = ''
+}
+
+async function commitNew() {
+  const mode = newMode.value
+  const d = store.detail
+  if (!mode || !d) return
+  let raw = newName.value.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+  if (!raw) {
+    treeError.value = mode.kind === 'dir' ? '文件夹名不能为空' : '文件名不能为空'
+    return
+  }
+  // 从某个文件夹里点「＋」进来的：没写父路径就补上
+  if (mode.parent && !raw.startsWith(mode.parent + '/')) raw = `${mode.parent}/${raw}`
+  try {
+    if (mode.kind === 'dir') {
+      await ipc('skill', 'dir_create', { dir: d.dir, name: raw })
+      await store.openDetail(d.id)
+      collapsed.value = { ...collapsed.value, [raw]: false }
+      flash(`已创建文件夹 ${raw}`)
+    } else {
+      await ipc('skill', 'save_file', { dir: d.dir, name: raw, content: '' })
+      await store.openDetail(d.id)
+      cancelNew()
+      await switchFile(raw)
+      flash(`已创建文件 ${raw}`)
+      return
+    }
+    cancelNew()
+  } catch (e) {
+    treeError.value = errText(e)
+  }
+}
+
+async function deleteDir(d: string) {
+  const det = store.detail
+  if (!det) return
+  if (!window.confirm(`删除文件夹「${d}」？只能删除空文件夹，里面的文件请先删掉。`)) return
+  try {
+    await ipc('skill', 'dir_delete', { dir: det.dir, name: d })
+    await store.openDetail(det.id)
+    flash(`已删除文件夹 ${d}`)
+  } catch (e) {
+    treeError.value = errText(e)
+  }
+}
+
+function errText(e: unknown): string {
+  if (typeof e === 'string') return e
+  if (e && typeof e === 'object' && 'message' in e) return String((e as { message: unknown }).message)
+  return String(e)
+}
+
+// ---------------- 文件切换 / 增删 ----------------
 /** 待删除文件（确认后删除） */
 const delFile = ref<string | null>(null)
 
@@ -76,17 +182,6 @@ async function switchFile(name: string) {
   savedText.value = text.value
 }
 
-async function createFile() {
-  const name = newFileName.value.trim()
-  if (!name || !store.detail) return
-  const { ipc } = await import('@ck/kernel')
-  await ipc('skill', 'save_file', { dir: store.detail.dir, name, content: '' })
-  await store.openDetail(store.detail.id)
-  newFileName.value = ''
-  newFileOpen.value = false
-  await switchFile(name)
-}
-
 async function confirmDeleteFile(name: string) {
   if (!window.confirm(`删除文件「${name}」？删除前会自动整目录备份。`)) return
   delFile.value = name
@@ -98,8 +193,6 @@ async function deleteFile() {
   const d = store.detail
   delFile.value = null
   if (!name || !d) return
-  if (!window.confirm(`删除文件「${name}」？删除前会自动整目录备份。`)) return
-  const { ipc } = await import('@ck/kernel')
   await ipc('skill', 'file_delete', { dir: d.dir, name })
   await store.openDetail(d.id)
   if (activeFile.value === name) {
@@ -113,15 +206,167 @@ async function deleteFile() {
 async function save() {
   const d = store.detail
   if (!d) return
-  const r = await (await import('@ck/kernel')).ipc<{ saved: string }>('skill', 'save_file', {
+  await ipc('skill', 'save_file', {
     dir: d.dir,
     name: activeFile.value,
     content: text.value,
   })
   savedText.value = text.value
-  void r
+  flash('已保存')
 }
 
+// ---------------- 一键生成 meta.json（对齐原版 SkillHub） ----------------
+type MetaKind = 'market' | 'user' | 'plugin' | 'generic'
+interface MetaFormat {
+  id: string
+  agent: string
+  label: string
+  fileName: string
+  kind: MetaKind
+  agentId?: string
+  note: string
+}
+
+/**
+ * 支持的标记格式。文件名沿用原版实测到的官方标记：
+ * `_skillhub_meta.json`（市场/通用）、`_user_meta.json`（用户导入）、`_meta.json`（插件清单）。
+ */
+const META_FORMATS: MetaFormat[] = [
+  {
+    id: 'workbuddy-market',
+    agent: 'WorkBuddy',
+    label: '技能市场安装',
+    fileName: '_skillhub_meta.json',
+    kind: 'market',
+    note: '市场来源 + 版本 + 内容哈希，官方结构',
+  },
+  {
+    id: 'workbuddy-user',
+    agent: 'WorkBuddy',
+    label: '用户导入（精简）',
+    fileName: '_user_meta.json',
+    kind: 'user',
+    note: '只记名称、安装时间与来源类型',
+  },
+  {
+    id: 'workbuddy-plugin',
+    agent: 'WorkBuddy',
+    label: '插件清单',
+    fileName: '_meta.json',
+    kind: 'plugin',
+    note: '发布者 / slug / 版本 / 发布时间',
+  },
+  {
+    id: 'claude-generic',
+    agent: 'Claude Code',
+    label: '通用来源标记',
+    fileName: '_skillhub_meta.json',
+    kind: 'generic',
+    agentId: 'claude',
+    note: '该 Agent 无官方标记文件，写通用结构',
+  },
+  {
+    id: 'codex-generic',
+    agent: 'Codex',
+    label: '通用来源标记',
+    fileName: '_skillhub_meta.json',
+    kind: 'generic',
+    agentId: 'codex',
+    note: '该 Agent 无官方标记文件，写通用结构',
+  },
+]
+
+const metaOpen = ref(false)
+const metaBusy = ref(false)
+
+watch(metaOpen, (open) => {
+  if (open) escStack.push('confirm', () => (metaOpen.value = false))
+  else escStack.pop('confirm')
+})
+
+/** 1.0 / v1.2 → 1.0.0 / 1.2.0（与原版 normalizeVersion 同规则） */
+function normalizeVersion(v: string | null | undefined): string {
+  const s = String(v ?? '').trim().replace(/^v/i, '')
+  if (!s) return '1.0.0'
+  const parts = s.split('.')
+  while (parts.length < 3) parts.push('0')
+  return parts.slice(0, 3).join('.')
+}
+
+async function sha256(text: string): Promise<string> {
+  try {
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
+    return Array.from(new Uint8Array(buf))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('')
+  } catch {
+    return ''
+  }
+}
+
+/** 去掉空值，保持字段顺序（与原版 clean 一致） */
+function clean(obj: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(obj)) {
+    if (v === undefined || v === null || v === '') continue
+    if (Array.isArray(v) && v.length === 0) continue
+    out[k] = v
+  }
+  return out
+}
+
+async function buildMeta(fmt: MetaFormat): Promise<Record<string, unknown>> {
+  const d = store.detail
+  if (!d) return {}
+  const name = d.name
+  const version = normalizeVersion(d.version)
+  const installedAt = Date.now()
+  if (fmt.kind === 'user') return { name, installedAt, source: 'userImport' }
+  if (fmt.kind === 'plugin') {
+    return { ownerId: 'local', slug: name, version, publishedAt: installedAt }
+  }
+  const hash = await sha256(d.content || '')
+  if (fmt.kind === 'market') {
+    return clean({
+      name,
+      installedAt,
+      source: 'marketplace',
+      version,
+      description_zh: d.description,
+      installedContentHash: hash ? `sha256:${hash}` : undefined,
+    })
+  }
+  return clean({
+    name,
+    installedAt,
+    source: 'local',
+    version,
+    description_zh: d.description,
+    installedContentHash: hash ? `sha256:${hash}` : undefined,
+    generator: 'ConsoleKit',
+  })
+}
+
+async function addMeta(fmt: MetaFormat) {
+  const d = store.detail
+  if (!d || metaBusy.value) return
+  metaBusy.value = true
+  try {
+    const data = await buildMeta(fmt)
+    const content = `${JSON.stringify(data, null, 2)}\n`
+    await ipc('skill', 'save_file', { dir: d.dir, name: fmt.fileName, content })
+    await store.openDetail(d.id)
+    metaOpen.value = false
+    await switchFile(fmt.fileName)
+    flash(`已生成 ${fmt.fileName}`)
+  } catch (e) {
+    treeError.value = errText(e)
+  } finally {
+    metaBusy.value = false
+  }
+}
+
+// ---------------- 快捷键 / 离开 ----------------
 function onKeydown(e: KeyboardEvent) {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
     e.preventDefault()
@@ -148,7 +393,11 @@ async function leaveEditor() {
       </button>
       <span class="filename mono">{{ store.detail?.name ?? '' }} / {{ activeFile }}</span>
       <span v-if="dirty" class="dirty-tag">未保存</span>
+      <span v-if="notice" class="flash-tag">{{ notice }}</span>
       <span class="spacer" />
+      <button class="btn" type="button" title="按 Agent 格式生成 *_meta.json" @click="metaOpen = true">
+        生成 meta
+      </button>
       <button
         v-if="isMd"
         class="btn"
@@ -164,65 +413,167 @@ async function leaveEditor() {
     </div>
 
     <div class="editor-body">
-      <!-- S2 文件栏 -->
+      <!-- S2 文件栏：目录树 -->
       <aside class="filetree">
         <div class="ft-head">
-          <span>文件</span>
-          <button class="ft-add" type="button" title="新建文件" @click="newFileOpen = !newFileOpen">＋</button>
-        </div>
-        <div v-if="newFileOpen" class="ft-new">
-          <input
-            v-model="newFileName"
-            class="ft-input"
-            placeholder="scripts/run.sh"
-            @keydown.enter="createFile"
-          />
-        </div>
-        <button
-          v-for="f in store.detail?.files ?? []"
-          :key="f.name"
-          class="ft-item"
-          :class="{ active: f.name === activeFile }"
-          type="button"
-          @click="switchFile(f.name)"
-        >
-          <span class="ft-name">{{ f.name }}</span>
-          <span
-            v-if="f.name.toUpperCase() !== 'SKILL.MD'"
-            class="ft-del"
-            title="删除文件"
-            @click.stop="confirmDeleteFile(f.name)"
-          >
-            ✕
+          <span>文件 {{ files.length }}</span>
+          <span class="ft-tools">
+            <button class="ft-add" type="button" title="新建文件" @click="startNew('file')">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5L13 5.5v9h-9z" /></svg>
+            </button>
+            <button class="ft-add" type="button" title="新建文件夹" @click="startNew('dir')">
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M1.5 4.5h5l1.2 1.4h6.8v7.6h-13z" />
+              </svg>
+            </button>
           </span>
-        </button>
+        </div>
+
+        <div v-if="newMode" class="ft-new">
+          <input
+            ref="newInput"
+            v-model="newName"
+            class="ft-input"
+            :placeholder="
+              newMode.kind === 'dir'
+                ? newMode.parent
+                  ? `${newMode.parent}/子文件夹`
+                  : 'references/drafts'
+                : 'scripts/run.sh'
+            "
+            autofocus
+            @keydown.enter="commitNew"
+            @keydown.esc="cancelNew"
+          />
+          <button class="ft-mini" type="button" @click="commitNew">创建</button>
+          <button class="ft-mini" type="button" title="取消" @click="cancelNew">✕</button>
+        </div>
+
+        <div class="ft-list">
+          <!-- 根目录文件 -->
+          <div
+            v-for="f in topFiles"
+            :key="f.name"
+            class="ft-row root"
+            :class="{ active: f.name === activeFile }"
+          >
+            <button class="ft-item" type="button" :title="f.name" @click="switchFile(f.name)">
+              <span class="ft-name">{{ f.name }}</span>
+            </button>
+            <button
+              v-if="f.name.toUpperCase() !== 'SKILL.MD'"
+              class="ft-act danger"
+              type="button"
+              title="删除文件"
+              @click.stop="confirmDeleteFile(f.name)"
+            >
+              ✕
+            </button>
+          </div>
+
+          <!-- 文件夹（含子文件夹，按层级缩进） -->
+          <div v-for="d in dirs" :key="d" class="ft-dir">
+            <div class="ft-dir-row" :style="{ paddingLeft: `${6 + depthOf(d) * 12}px` }">
+              <button class="ft-toggle" type="button" :title="collapsed[d] ? '展开' : '折叠'" @click="toggleDir(d)">
+                <svg class="ft-chev" :class="{ collapsed: collapsed[d] }" viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M4.5 6.5 8 10l3.5-3.5" />
+                </svg>
+              </button>
+              <button class="ft-dir-name" type="button" :title="d" @click="toggleDir(d)">
+                <svg class="ft-folder" viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M1.5 4.5h5l1.2 1.4h6.8v7.6h-13z" />
+                </svg>                <span class="ft-name">{{ d.slice(d.lastIndexOf('/') + 1) }}</span>
+                <span class="ft-count">{{ filesIn(d).length }}</span>
+              </button>
+              <button
+                class="ft-act"
+                type="button"
+                :title="`在 ${d} 下新建子文件夹`"
+                @click.stop="startNew('dir', d)"
+              >
+                ＋
+              </button>
+              <button class="ft-act danger" type="button" :title="`删除文件夹 ${d}`" @click.stop="deleteDir(d)">
+                ✕
+              </button>
+            </div>
+            <template v-if="!collapsed[d]">
+              <div
+                v-for="f in filesIn(d)"
+                :key="f.name"
+                class="ft-row"
+                :class="{ active: f.name === activeFile }"
+                :style="{ paddingLeft: `${16 + depthOf(d) * 12}px` }"
+              >
+                <button class="ft-item" type="button" :title="f.name" @click="switchFile(f.name)">
+                  <span class="ft-name">{{ f.name.slice(f.name.lastIndexOf('/') + 1) }}</span>
+                </button>
+                <button class="ft-act danger" type="button" title="删除文件" @click.stop="confirmDeleteFile(f.name)">
+                  ✕
+                </button>
+              </div>
+            </template>
+          </div>
+
+          <div v-if="!files.length && !dirs.length" class="ft-empty">这个技能还没有文件</div>
+        </div>
+
+        <div v-if="treeError" class="ft-error" :title="treeError">{{ treeError }}</div>
       </aside>
 
-    <div class="split" :class="{ 'preview-mode': preview }">
-      <textarea
-        v-model="text"
-        class="edit mono"
-        spellcheck="false"
-        placeholder="在此编辑 SKILL.md"
-      />
-      <div v-if="preview" class="preview md-preview" v-html="previewHtml" />
+      <div class="split" :class="{ 'preview-mode': preview }">
+        <textarea
+          v-model="text"
+          class="edit mono"
+          spellcheck="false"
+          :placeholder="`在此编辑 ${activeFile}`"
+        />
+        <div v-if="preview" class="preview md-preview" v-html="previewHtml" />
+      </div>
     </div>
-    </div>
-
   </div>
 
   <!-- 数据守卫：详情未就绪 -->
   <div v-else class="editor-loading">正在载入技能…</div>
 
+  <!-- 生成 meta：按 Agent 选格式，一键写入技能根目录 -->
+  <Teleport to="body">
+    <div v-if="metaOpen" class="scrim" @click.self="metaOpen = false">
+      <div class="meta-dialog">
+        <div class="meta-head">
+          <h2>生成元数据文件</h2>
+          <span class="spacer" />
+          <CloseButton @close="metaOpen = false" />
+        </div>
+        <p class="meta-sub">按所选 Agent 的格式写入技能根目录；同名文件会被覆盖。</p>
+        <div class="meta-list">
+          <button
+            v-for="fmt in META_FORMATS"
+            :key="fmt.id"
+            class="meta-row"
+            type="button"
+            :disabled="metaBusy"
+            @click="addMeta(fmt)"
+          >
+            <span class="meta-agent">{{ fmt.agent }}</span>
+            <span class="meta-label">{{ fmt.label }}</span>
+            <span class="meta-file mono">{{ fmt.fileName }}</span>
+            <span class="meta-note">{{ fmt.note }}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </Teleport>
+
   <ConfirmDialog
-      :open="confirmLeave"
-      :title="`放弃未保存的修改？`"
-      :description="`${activeFile} 有未保存的修改。可以保存后再离开，或放弃修改返回技能库。`"
-      confirm-text="放弃修改"
-      danger
-      @confirm="leaveEditor"
-      @cancel="confirmLeave = false"
-    />
+    :open="confirmLeave"
+    :title="`放弃未保存的修改？`"
+    :description="`${activeFile} 有未保存的修改。可以保存后再离开，或放弃修改返回技能库。`"
+    confirm-text="放弃修改"
+    danger
+    @confirm="leaveEditor"
+    @cancel="confirmLeave = false"
+  />
 </template>
 
 <style scoped>
@@ -238,16 +589,17 @@ async function leaveEditor() {
   min-height: 0;
   display: flex;
 }
+/* ===== 左侧目录树 ===== */
 .filetree {
-  width: 200px;
+  width: 232px;
   flex: none;
   border-right: 1px solid var(--ck-line);
   background: var(--ck-panel-sunken);
   display: flex;
   flex-direction: column;
-  padding: 8px;
+  padding: 8px 6px;
   gap: 2px;
-  overflow-y: auto;
+  min-height: 0;
 }
 .ft-head {
   display: flex;
@@ -257,21 +609,44 @@ async function leaveEditor() {
   color: var(--ck-on-surface-3);
   padding: 0 6px 6px;
 }
+.ft-tools {
+  display: inline-flex;
+  gap: 2px;
+}
 .ft-add {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
   border: none;
+  border-radius: var(--ck-radius-s);
   background: transparent;
   color: var(--ck-on-surface-2);
   cursor: pointer;
-  font-size: 14px;
-  line-height: 1;
+}
+.ft-add:hover {
+  background: var(--ck-panel);
+  color: var(--ck-accent);
+}
+.ft-add svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.3;
+  stroke-linejoin: round;
 }
 .ft-new {
-  padding: 0 2px 4px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 4px 6px;
 }
 .ft-input {
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   height: 26px;
-  border: 1px solid var(--ck-line);
+  border: 1px solid var(--ck-line-strong);
   border-radius: var(--ck-radius-s);
   background: var(--ck-panel);
   color: var(--ck-on-surface);
@@ -280,27 +655,125 @@ async function leaveEditor() {
   font-family: var(--ck-mono);
   outline: none;
 }
-.ft-item {
+.ft-input:focus {
+  border-color: var(--ck-accent);
+}
+.ft-mini {
+  flex: none;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--ck-line);
+  border-radius: var(--ck-radius-s);
+  background: var(--ck-panel);
+  color: var(--ck-on-surface-2);
+  font-size: 11px;
+  cursor: pointer;
+}
+.ft-mini:hover {
+  color: var(--ck-accent);
+  border-color: var(--ck-accent);
+}
+.ft-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.ft-row {
   display: flex;
   align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 8px;
-  border: none;
+  gap: 2px;
   border-radius: var(--ck-radius-s);
+}
+/* 根目录文件与文件夹名左对齐（文件夹前面有折叠箭头的位置） */
+.ft-row.root {
+  padding-left: 16px;
+}
+.ft-row:hover,
+.ft-dir-row:hover {
+  background: var(--ck-panel);
+}
+.ft-row.active {
+  background: var(--ck-accent-soft);
+}
+.ft-item {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 4px 0 8px;
+  border: none;
   background: transparent;
   color: var(--ck-on-surface-2);
   font-size: 11px;
   font-family: var(--ck-mono);
+  text-align: left;
+  cursor: pointer;
+}
+.ft-row.active .ft-item {
+  color: var(--ck-accent);
+}
+.ft-dir-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 26px;
+  border-radius: var(--ck-radius-s);
+  padding-right: 4px;
+}
+.ft-toggle {
+  width: 16px;
+  height: 20px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border: none;
+  background: transparent;
+  color: var(--ck-on-surface-3);
+  cursor: pointer;
+  font-size: 11px;
+}
+.ft-chev {
+  width: 11px;
+  height: 11px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.12s var(--ck-ease);
+}
+.ft-chev.collapsed {
+  transform: rotate(-90deg);
+}
+.ft-dir-name {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  border: none;
+  background: transparent;
+  color: var(--ck-on-surface);
+  font-size: 11.5px;
   cursor: pointer;
   text-align: left;
 }
-.ft-item:hover {
-  background: var(--ck-panel);
+.ft-folder {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  fill: none;
+  stroke: color-mix(in srgb, var(--ck-accent) 62%, var(--ck-on-surface-3));
+  stroke-width: 1.25;
+  stroke-linejoin: round;
 }
-.ft-item.active {
-  background: var(--ck-accent-soft);
-  color: var(--ck-accent);
+.ft-count {
+  flex: none;
+  font-size: 10px;
+  color: var(--ck-on-surface-3);
 }
 .ft-name {
   flex: 1;
@@ -309,14 +782,50 @@ async function leaveEditor() {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.ft-del {
+.ft-act {
   flex: none;
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: var(--ck-radius-s);
+  background: transparent;
   color: var(--ck-on-surface-3);
-  font-size: var(--ck-icon-xs);
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0;
 }
-.ft-del:hover {
+.ft-row:hover .ft-act,
+.ft-dir-row:hover .ft-act,
+.ft-act:focus-visible {
+  opacity: 1;
+}
+.ft-act:hover {
+  background: var(--ck-panel-sunken);
+  color: var(--ck-on-surface);
+}
+.ft-act.danger:hover {
+  background: var(--ck-danger-soft);
   color: var(--ck-danger);
 }
+.ft-empty {
+  padding: 14px 8px;
+  font-size: 11px;
+  color: var(--ck-on-surface-3);
+  text-align: center;
+}
+.ft-error {
+  padding: 6px 8px;
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--ck-danger);
+  background: var(--ck-danger-soft);
+  border-radius: var(--ck-radius-s);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* ===== 工具条 / 编辑区 ===== */
 .editor-page {
   display: flex;
   flex-direction: column;
@@ -342,6 +851,13 @@ async function leaveEditor() {
   border-radius: var(--ck-radius-s);
   background: #de8b2e22;
   color: #de8b2e;
+}
+.flash-tag {
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: var(--ck-radius-s);
+  background: var(--ck-accent-soft);
+  color: var(--ck-accent);
 }
 .spacer {
   flex: 1;
@@ -400,5 +916,90 @@ async function leaveEditor() {
 }
 .mono {
   font-family: var(--ck-mono);
+}
+/* ===== 生成 meta 弹窗 ===== */
+.scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: grid;
+  place-items: center;
+  background: var(--ck-scrim);
+  animation: ck-fade 0.16s var(--ck-ease) both;
+}
+.meta-dialog {
+  width: 460px;
+  max-height: min(72vh, 560px);
+  padding: 18px 20px 16px;
+  border-radius: var(--ck-radius-xl);
+  background: var(--ck-panel);
+  border: 1px solid var(--ck-line-strong);
+  box-shadow: var(--ck-shadow-e3);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.meta-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.meta-head h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 500;
+}
+.meta-sub {
+  margin: 0;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--ck-on-surface-3);
+}
+.meta-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+  overflow: auto;
+  padding: 2px;
+}
+.meta-row {
+  display: grid;
+  grid-template-columns: 88px 1fr auto;
+  grid-template-areas:
+    'agent label file'
+    'note note note';
+  gap: 2px 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--ck-line);
+  border-radius: var(--ck-radius-m);
+  background: var(--ck-panel-sunken);
+  text-align: left;
+  cursor: pointer;
+}
+.meta-row:hover {
+  border-color: var(--ck-accent);
+  background: var(--ck-accent-soft);
+}
+.meta-agent {
+  grid-area: agent;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ck-on-surface);
+}
+.meta-label {
+  grid-area: label;
+  font-size: 12px;
+  color: var(--ck-on-surface);
+}
+.meta-file {
+  grid-area: file;
+  font-size: 10.5px;
+  color: var(--ck-on-surface-2);
+}
+.meta-note {
+  grid-area: note;
+  font-size: 10.5px;
+  color: var(--ck-on-surface-3);
 }
 </style>

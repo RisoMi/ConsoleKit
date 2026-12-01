@@ -181,32 +181,68 @@ struct SkillFile {
     content: String,
 }
 
-/// 递归收集某个技能目录的文件（≤512KB 的文本）与子目录
+/// 递归收集某个技能目录的文件（≤512KB 的文本）与子目录。
+///
+/// 文件的 `name` 是**相对技能根的路径**（如 `references/notes.md`），
+/// 这样编辑器左侧能按层级画目录树，`save_file` / `file_delete` 也能直接复用。
+/// 目录单独收集（含空目录），否则刚新建、还没放文件的文件夹在界面上会凭空消失。
 fn collect_files(dir: &Path) -> (Vec<SkillFile>, Vec<String>) {
     let mut files = Vec::new();
     let mut dirs = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(dir) {
-        for item in rd.flatten() {
-            let p = item.path();
-            let fname = item.file_name().to_string_lossy().to_string();
-            if fname.starts_with('.') {
-                continue;
-            }
-            if p.is_dir() {
-                dirs.push(fname);
-            } else {
-                let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
-                if size > MAX_FILE_BYTES {
-                    continue;
-                }
-                let content = std::fs::read_to_string(&p).unwrap_or_default();
-                files.push(SkillFile { name: fname, size: size as i64, content });
-            }
-        }
-    }
+    collect_tree(dir, dir, 0, &mut files, &mut dirs);
     files.sort_by_key(|a| a.name.to_lowercase());
     dirs.sort_by_key(|a| a.to_lowercase());
     (files, dirs)
+}
+
+/// 递归上限：技能目录一般 1–3 层，超过 6 层的多是自己塞了构建产物
+const MAX_TREE_DEPTH: usize = 6;
+/// 文件数上限：防止把 node_modules 之类整个吞进来（前端一次渲染上千行也没意义）
+const MAX_TREE_FILES: usize = 400;
+/// 不进入的目录名（构建/依赖产物，不是技能内容）
+const SKIP_DIRS: &[&str] = &["node_modules", "target", "__pycache__", ".venv", "venv", "dist", "build"];
+
+fn collect_tree(
+    base: &Path,
+    dir: &Path,
+    depth: usize,
+    files: &mut Vec<SkillFile>,
+    dirs: &mut Vec<String>,
+) {
+    if depth > MAX_TREE_DEPTH || files.len() >= MAX_TREE_FILES {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for item in rd.flatten() {
+        if files.len() >= MAX_TREE_FILES {
+            return;
+        }
+        let p = item.path();
+        let fname = item.file_name().to_string_lossy().to_string();
+        // 跳过隐藏文件；跳过依赖 / 构建产物目录
+        if fname.starts_with('.') {
+            continue;
+        }
+        let rel = p
+            .strip_prefix(base)
+            .unwrap_or(&p)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if p.is_dir() {
+            if SKIP_DIRS.contains(&fname.as_str()) {
+                continue;
+            }
+            dirs.push(rel);
+            collect_tree(base, &p, depth + 1, files, dirs);
+        } else {
+            let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+            if size > MAX_FILE_BYTES {
+                continue;
+            }
+            let content = std::fs::read_to_string(&p).unwrap_or_default();
+            files.push(SkillFile { name: rel, size: size as i64, content });
+        }
+    }
 }
 
 /// 扫描一个根目录（限深 4，找 SKILL.md）
@@ -1291,6 +1327,60 @@ impl SkillHandle {
         Ok(serde_json::json!({ "ok": true }))
     }
 
+    /// 新建文件夹 / 子文件夹：name 可含 `/`，一次把中间层一起建出来（同 mkdir -p）
+    fn dir_create(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let dir = str_arg(args, "dir")?;
+        let name = str_arg(args, "name")?;
+        let rel = name.trim().trim_matches('/').to_string();
+        if rel.is_empty() || !is_safe_relative(&rel) {
+            return Err(KernelError::Module(format!("非法的文件夹名：{name}")));
+        }
+        let root = PathBuf::from(shellexpand_home(&dir));
+        if !root.is_dir() {
+            return Err(KernelError::Module("技能目录不存在".into()));
+        }
+        let target = root.join(&rel);
+        if target.exists() && !target.is_dir() {
+            return Err(KernelError::Module(format!("「{rel}」已存在且不是文件夹")));
+        }
+        std::fs::create_dir_all(&target)
+            .map_err(|e| KernelError::Module(format!("创建文件夹失败：{e}")))?;
+        Ok(serde_json::json!({ "created": target.to_string_lossy() }))
+    }
+
+    /// 删除文件夹：**只允许空目录**。有内容的先删文件，
+    /// 免得一次点击把整棵树连文件一起带走（技能目录里常有 references/ 之类的素材）。
+    fn dir_delete(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let dir = str_arg(args, "dir")?;
+        let name = str_arg(args, "name")?;
+        let rel = name.trim().trim_matches('/').to_string();
+        if rel.is_empty() || !is_safe_relative(&rel) {
+            return Err(KernelError::Module(format!("非法的文件夹名：{name}")));
+        }
+        let root = PathBuf::from(shellexpand_home(&dir));
+        let target = root.join(&rel);
+        if !target.is_dir() {
+            return Err(KernelError::Module(format!("文件夹不存在：{rel}")));
+        }
+        let mut left = 0usize;
+        if let Ok(rd) = std::fs::read_dir(&target) {
+            for item in rd.flatten() {
+                let n = item.file_name().to_string_lossy().to_string();
+                if !n.starts_with('.') {
+                    left += 1;
+                }
+            }
+        }
+        if left > 0 {
+            return Err(KernelError::Module(format!(
+                "「{rel}」里还有 {left} 项内容，请先删除其中的文件"
+            )));
+        }
+        std::fs::remove_dir(&target)
+            .map_err(|e| KernelError::Module(format!("删除文件夹失败：{e}")))?;
+        Ok(serde_json::json!({ "deleted": rel }))
+    }
+
     /// 编辑器保存：写盘前自动整目录备份（brief S-02/S-03）
     fn save_file(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
         let dir = str_arg(args, "dir")?;
@@ -1310,6 +1400,11 @@ impl SkillHandle {
         copy_dir(&dir_path, &dest).map_err(KernelError::Module)?;
 
         let target = dir_path.join(&name);
+        // 写到子路径（references/notes.md）时把中间目录补出来，等价于 mkdir -p
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| KernelError::Module(format!("创建目录失败：{e}")))?;
+        }
         std::fs::write(&target, &content).map_err(|e| KernelError::Module(format!("写入失败：{e}")))?;
         // SKILL.md 变更同步回索引
         if name.eq_ignore_ascii_case("SKILL.md") {
@@ -1564,6 +1659,14 @@ impl DomainModule for SkillModule {
             wrap("save_file", {
                 let m = self.handle.clone();
                 move |args| m.save_file(&args)
+            }),
+            wrap("dir_create", {
+                let m = self.handle.clone();
+                move |args| m.dir_create(&args)
+            }),
+            wrap("dir_delete", {
+                let m = self.handle.clone();
+                move |args| m.dir_delete(&args)
             }),
         ]
     }
@@ -1949,6 +2052,102 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&src);
         let _ = std::fs::remove_dir_all(&dst);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// 编辑器目录树：多级文件夹可建、可列、非空拒绝删除；嵌套文件以相对路径出现在 files 里
+    #[test]
+    fn editor_tree_dirs_and_nested_files() {
+        let (db, bus, registry, data) = setup();
+        let (tx, rx) = mpsc::channel::<String>();
+        bus.subscribe_all(Box::new(move |t, _p| tx.send(t.to_string()).unwrap()));
+        let root = std::env::temp_dir().join(format!("ck-skill-tree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        make_skill_dir(&root, "beta", "正文");
+
+        registry
+            .call(
+                &db,
+                DomainId::Skill,
+                "scan",
+                serde_json::json!({ "roots": [root.to_string_lossy()] }),
+            )
+            .unwrap();
+        assert!(wait_topic(&rx, "task.done", 3000), "scan done");
+        let list = registry.call(&db, DomainId::Skill, "list", serde_json::json!({})).unwrap();
+        let skill = &list["skills"][0];
+        let id = skill["id"].as_str().unwrap().to_string();
+        let dir = skill["dir"].as_str().unwrap().to_string();
+
+        // 一次建多级子文件夹（mkdir -p）
+        registry
+            .call(
+                &db,
+                DomainId::Skill,
+                "dir_create",
+                serde_json::json!({ "dir": dir, "name": "references/drafts" }),
+            )
+            .unwrap();
+        assert!(Path::new(&dir).join("references/drafts").is_dir());
+
+        // 往子目录写文件：save_file 自动补中间目录
+        registry
+            .call(
+                &db,
+                DomainId::Skill,
+                "save_file",
+                serde_json::json!({ "dir": dir, "name": "references/drafts/notes.md", "content": "# 笔记" }),
+            )
+            .unwrap();
+
+        let d = registry
+            .call(&db, DomainId::Skill, "detail", serde_json::json!({ "id": id }))
+            .unwrap();
+        let names: Vec<String> = d["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["name"].as_str().unwrap().to_string())
+            .collect();
+        assert!(names.contains(&"references/drafts/notes.md".to_string()), "nested file: {names:?}");
+        let dirs: Vec<String> = d["dirs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_str().unwrap().to_string())
+            .collect();
+        assert!(dirs.contains(&"references".to_string()), "dirs: {dirs:?}");
+        assert!(dirs.contains(&"references/drafts".to_string()), "dirs: {dirs:?}");
+
+        // 非空目录不许删
+        let refused = registry.call(
+            &db,
+            DomainId::Skill,
+            "dir_delete",
+            serde_json::json!({ "dir": dir, "name": "references/drafts" }),
+        );
+        assert!(refused.is_err(), "non-empty dir must be rejected");
+
+        // 删掉文件后就能删空目录
+        registry
+            .call(
+                &db,
+                DomainId::Skill,
+                "file_delete",
+                serde_json::json!({ "dir": dir, "name": "references/drafts/notes.md" }),
+            )
+            .unwrap();
+        registry
+            .call(
+                &db,
+                DomainId::Skill,
+                "dir_delete",
+                serde_json::json!({ "dir": dir, "name": "references/drafts" }),
+            )
+            .unwrap();
+        assert!(!Path::new(&dir).join("references/drafts").exists());
+
+        let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&data);
     }
 }
