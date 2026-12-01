@@ -1015,7 +1015,7 @@ function onAssignChange() {
 .app-page {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 16px;
   height: 100%;
 }
 
@@ -1035,13 +1035,13 @@ function onAssignChange() {
   /* A1 图标尺寸三档：所有派生量都挂在同一个元素上（AppMgr 的教训）
      Windows 风格：默认图标 48，行高 = 图标 + 名称 + 呼吸 */
   --icon-size: 48px;
-  --card-row: 104px;
+  --card-row: 112px;
   display: grid;
-  /* 8 列等宽：minmax(0,1fr) 压掉 auto 下限，长应用名不再把某列撑宽（修复"二三列很宽"） */
-  /* Windows 开始菜单式：等宽图标格，按容器自适应列数 */
-  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  /* 等宽图标格：minmax(0,1fr) 压掉 auto 下限，长应用名不再把某列撑宽；
+     列宽下限放宽到 112，配合 8px 间距，图标与名称之间有呼吸感 */
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
   grid-auto-rows: var(--card-row);
-  gap: 4px;
+  gap: 8px;
   overflow-x: hidden;
   overflow-y: auto;
   align-content: start;
@@ -1049,11 +1049,11 @@ function onAssignChange() {
 }
 .grid[data-icon-size='sm'] {
   --icon-size: 28px;
-  --card-row: 78px;
+  --card-row: 84px;
 }
 .grid[data-icon-size='lg'] {
   --icon-size: 64px;
-  --card-row: 128px;
+  --card-row: 136px;
 }
 /* Windows 效果：无卡片底，只有图标 + 名称；悬浮出现淡圆角高亮 */
 .card {
@@ -1067,8 +1067,8 @@ function onAssignChange() {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  padding: 6px 4px;
+  gap: 10px;
+  padding: 10px 8px;
   cursor: default;
   /* 选中描边预留透明 outline：不占位、不引起卡片尺寸跳动（对齐 AppMgr .card） */
   outline: 2px solid transparent;
@@ -1147,10 +1147,11 @@ function onAssignChange() {
 }
 .card-name {
   font-size: 12px;
-  line-height: 16px;
+  line-height: 17px;
   text-align: center;
   color: var(--ck-on-surface);
   max-width: 100%;
+  padding: 0 2px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1601,8 +1602,8 @@ function onAssignChange() {
 .skeletons {
   grid-column: 1 / -1;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
-  gap: 4px;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 8px;
 }
 .sk-card {
   height: var(--card-row);
@@ -1639,28 +1640,29 @@ function onAssignChange() {
   margin-top: 8px;
 }
 .cat-cards {
-  display: flex;
-  gap: 10px;
-  padding: 2px 0 10px;
-  overflow-x: auto;
+  /* 自适应等宽：列宽 = 可用宽度均分（下限 156），一行放不下自动换行；
+     同一屏所有分类卡宽度一致，不再横向滚动挤压文字 */
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+  gap: 12px;
+  padding: 0;
   flex: 0 0 auto;
 }
 .cat-card {
   --cat-color: #5B7CFA;
-  flex: 0 0 auto;
-  width: 92px;
-  height: 58px;
+  min-width: 0;
+  height: 64px;
+  padding: 0 14px;
   border: 1px solid transparent;
-  border-radius: var(--ck-radius-m);
+  border-radius: var(--ck-radius-l);
   background: var(--cat-color);
   color: #fff;
   display: flex;
-  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 3px;
+  justify-content: space-between;
+  gap: 8px;
   cursor: pointer;
-  box-shadow: var(--ck-shadow-e1);
+  box-shadow: var(--ck-shadow-e1), inset 0 1px 0 rgba(255, 255, 255, 0.16);
   outline: 2px solid transparent;
   outline-offset: 2px;
   transition: transform var(--ck-dur) var(--ck-ease), box-shadow var(--ck-dur) var(--ck-ease),
@@ -1668,7 +1670,7 @@ function onAssignChange() {
 }
 .cat-card:hover {
   transform: translateY(-2px);
-  box-shadow: var(--ck-shadow-e2);
+  box-shadow: var(--ck-shadow-e2), inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 .cat-card.active {
   outline-color: var(--ck-accent);
@@ -1720,17 +1722,25 @@ function onAssignChange() {
   box-shadow: inset 3px 0 0 var(--ck-accent);
 }
 .cat-card-name {
-  max-width: 84px;
-  font-size: 12px;
+  min-width: 0;
+  flex: 1;
+  font-size: 13px;
+  line-height: 18px;
   font-weight: 600;
+  letter-spacing: 0.01em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
 }
 .cat-card-count {
-  font-size: 10px;
-  opacity: 0.85;
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+  font-size: 11px;
+  line-height: 15px;
+  font-variant-numeric: tabular-nums;
 }
 
 /* 弹窗与抽屉 */
