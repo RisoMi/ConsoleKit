@@ -981,8 +981,8 @@ watch(
 /* S8 卡片视图 */
 .cardgrid {
   display: grid;
-  /* ⚠ 不能写 minmax(0,1fr)：auto-fill 无法据此确定列数，会全部堆成一列 */
-  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  /* min(210px,100%)：正常宽度仍是 210px 自适应列；窄容器退化为容器宽，避免卡片被裁切 */
+  grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 1fr));
   grid-auto-rows: 118px;
   gap: 12px;
   align-content: start;
@@ -1273,7 +1273,7 @@ watch(
 }
 /* 导航 224 */
 .nav {
-  width: 224px;
+  width: clamp(180px, 19vw, 224px);
   flex: none;
   display: flex;
   flex-direction: column;
@@ -1366,11 +1366,13 @@ watch(
 }
 .list-tools {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 6px;
 }
 .search {
   flex: 1;
+  min-width: 140px;
   height: 30px;
   border: 1px solid var(--ck-line);
   border-radius: var(--ck-radius-m);
@@ -1465,7 +1467,7 @@ watch(
 }
 /* 详情 ≥400 */
 .inspector {
-  width: 400px;
+  width: clamp(280px, 34vw, 400px);
   flex: none;
   display: flex;
   flex-direction: column;
