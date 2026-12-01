@@ -247,10 +247,15 @@ mod pe_png {
     }
     /// 选 RT_GROUP_ICON：优先字符串命名的主图标组（IDR_MAINFRAME 这类），
     /// 避免把数字 ID 的文件类型关联图标（PDF / 视频等）当成 App 图标。
+    ///
+    /// ⚠ 很多程序（Qt / Electron / 微信 4.x 的启动器）把图标组放成**命名条目**（名字是 "1"
+    /// 或应用名）而不是 ID 条目，此时 `entry(..., None)` 找不到 ID 条目。
+    /// 早先这里直接返回 None，于是这些程序全掉到 GDI 32×32 兜底（图标糊）或干脆没有图标。
     fn group_data(b: &[u8], secs: &[Sec], base: usize) -> Option<Vec<u8>> {
         let (_, type_sub) = entry(b, base, Some(14))?;
         let type_dir = base + (type_sub & 0x7fff_ffff) as usize;
         let named = u16le(b, type_dir + 12)? as usize;
+        let mut first_named: Option<u32> = None;
         for i in 0..named {
             let p = type_dir + 16 + i * 8;
             let name = u32le(b, p)?;
@@ -261,6 +266,15 @@ mod pe_png {
                         return Some(d);
                     }
                 }
+            }
+            if first_named.is_none() {
+                first_named = Some(gsub);
+            }
+        }
+        // 没有 MAINFRAME：先用第一条命名条目（命名资源同样可能是主图标）
+        if let Some(gsub) = first_named {
+            if let Some(d) = leaf_data(b, secs, base, gsub) {
+                return Some(d);
             }
         }
         let (_, id_sub) = entry(b, type_dir, None)?;

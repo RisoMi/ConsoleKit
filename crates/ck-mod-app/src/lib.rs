@@ -1,6 +1,7 @@
 //! 应用域后端（M2）：CRUD + 跨平台启动 / 定位 + 分组 + 拖入导入 + 扫描本机 + PE 图标。
 //! 拖拽吸附成组手势已在前端；本层提供 set_order / group_assign 落库端。
 
+pub mod lnk_light;
 pub mod pe_icon;
 
 use std::path::{Path, PathBuf};
@@ -571,26 +572,33 @@ impl AppHandle {
             Some("lnk") => {
                 #[cfg(windows)]
                 {
-                    let link = lnk::ShellLink::open(&p, lnk::encoding::UTF_16LE).ok()?;
-                    let raw = link.link_target()?;
-                    // ⚠ lnk 的 target 可能是 %ProgramFiles%\... 形式：不展开就交给
-                    // explorer /select 会打开到默认目录（"路径还是不对"的真凶）
-                    let expanded = expand_env_vars(&raw);
-                    let candidate = PathBuf::from(&expanded);
-                    if candidate.exists() {
-                        return Some(candidate);
+                    // 1) lnk crate：信息最全（LinkInfo + StringData）
+                    if let Ok(link) = lnk::ShellLink::open(&p, lnk::encoding::UTF_16LE) {
+                        if let Some(raw) = link.link_target() {
+                            // ⚠ target 可能是 %ProgramFiles%\... 形式：不展开就交给
+                            // explorer /select 会打开到默认目录（"路径还是不对"的真凶）
+                            if let Some(hit) = existing_path(&raw) {
+                                return Some(hit);
+                            }
+                        }
+                        let strings = link.string_data();
+                        if let Some(loc) = strings.icon_location().as_ref() {
+                            if let Some(hit) = icon_host_path(&loc.to_string()) {
+                                return Some(hit);
+                            }
+                        }
                     }
-                    // 展开后仍不存在：退回快捷方式自带 icon_location 的宿主 dll（仅图标用）
-                    let strings = link.string_data();
-                    let loc = strings.icon_location().as_ref()?.to_string();
-                    let icon_path = expand_env_vars(
-                        loc.trim_matches('"').split(',').next()?.trim(),
-                    );
-                    let pb = PathBuf::from(icon_path);
-                    if pb.exists() {
-                        return Some(pb);
+                    // 2) lnk crate 解析不了（中文卷标的 GBK 字节按 CP1252 解会整文件失败，
+                    //    中文 Windows 的「本地磁盘」几乎必踩）→ 走容错解析
+                    if let Some(info) = lnk_light::parse(&p) {
+                        if let Some(hit) = info.target.as_deref().and_then(existing_path) {
+                            return Some(hit);
+                        }
+                        if let Some(hit) = info.icon.as_deref().and_then(icon_host_path) {
+                            return Some(hit);
+                        }
                     }
-                    // 都给不出：返回 lnk 自身（reveal 至少能定位到它所在目录）
+                    // 3) 都给不出：返回 lnk 自身（reveal 至少能定位到它所在目录）
                     Some(p)
                 }
                 #[cfg(not(windows))]
@@ -611,16 +619,18 @@ impl AppHandle {
             if p.extension().and_then(|e| e.to_str())?.to_lowercase() != "lnk" {
                 return None;
             }
-            let link = lnk::ShellLink::open(&p, lnk::encoding::UTF_16LE).ok()?;
-            // lnk 0.6 只在 StringData 里暴露 icon_location（无 getter）
-            let strings = link.string_data();
-            let loc = strings.icon_location().as_ref()?.to_string();
-            let icon_path = loc.trim_matches('"').split(',').next()?.trim().to_string();
-            if icon_path.is_empty() {
-                return None;
+            // 先走 lnk crate；解析失败（中文卷标）再走容错解析
+            if let Ok(link) = lnk::ShellLink::open(&p, lnk::encoding::UTF_16LE) {
+                // lnk 0.6 只在 StringData 里暴露 icon_location（无 getter）
+                let strings = link.string_data();
+                if let Some(loc) = strings.icon_location().as_ref() {
+                    if let Some(hit) = icon_host_path(&loc.to_string()) {
+                        return Some(hit);
+                    }
+                }
             }
-            let pb = PathBuf::from(icon_path);
-            pb.exists().then_some(pb)
+            let info = lnk_light::parse(&p)?;
+            info.icon.as_deref().and_then(icon_host_path)
         }
         #[cfg(not(windows))]
         {
@@ -950,6 +960,21 @@ fn normalize_path(input: &str) -> String {
     out
 }
 
+/// 展开环境变量后判断存在性（lnk 的 target 常带 %ProgramFiles% 这类变量）
+fn existing_path(raw: &str) -> Option<PathBuf> {
+    let cand = PathBuf::from(expand_env_vars(raw.trim_matches('"')));
+    cand.exists().then_some(cand)
+}
+
+/// lnk 的 IconLocation 形如 `C:\Windows\system32\imageres.dll,-123`：拆掉索引后判断宿主存在
+fn icon_host_path(loc: &str) -> Option<PathBuf> {
+    let host = loc.trim_matches('"').split(',').next()?.trim();
+    if host.is_empty() {
+        return None;
+    }
+    existing_path(host)
+}
+
 /// 展开 Windows 风格 %VAR% 环境变量（lnk 的 target 常写成 %ProgramFiles%\App\x.exe）
 fn expand_env_vars(input: &str) -> String {
     if !input.contains('%') {
@@ -1126,6 +1151,11 @@ const MIGRATIONS: &[(i64, &str)] = &[
         );
         ALTER TABLE app_items ADD COLUMN combo_id INTEGER REFERENCES app_combos(id);",
     ),
+    // v8：两处图标缺陷会留下「糊」或「空」的缓存，清掉强制重抽 ——
+    //   ① RT_GROUP_ICON 只有命名条目（微信 4.x / Qt / Electron 常见）时旧代码找不到图标组，
+    //      掉到 GDI 32×32 兜底（糊）；
+    //   ② .lnk 的卷标是 GBK「本地磁盘」时 lnk crate 整文件解析失败，取不到 target → 没有图标。
+    (8, "UPDATE app_items SET icon_path = NULL;"),
 ];
 
 impl DomainModule for AppModule {
