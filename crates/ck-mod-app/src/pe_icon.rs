@@ -5,6 +5,7 @@
 //!      全程不经过 SHGetFileInfoW，因此不会叠加快捷方式小箭头，也不受 32×32 限制。
 //!   2) GDI 兜底——仅对非 .lnk 的真实文件（脚本 / 无图标资源的程序）用 SHGetFileInfoW。
 //!      对 .lnk 一律不走 GDI：SHGetFileInfoW 会给快捷方式叠箭头（用户看到的"小箭头"根因）。
+//!
 //! macOS / linux 前端回落到首字母色块。
 
 use std::path::Path;
@@ -168,6 +169,7 @@ pub fn extract_png(_exe_path: &Path, _out_path: &Path) -> Option<()> {
 /// Windows：纯 Rust 解析 PE 资源目录。
 /// - 有 PNG 图标条目：返回原始 PNG 字节（alpha 完整），由浏览器缩放。
 /// - 只有 DIB 条目：拼成 ICO，交给 image 解码器挑最大条目 + 应用 alpha mask。
+///
 /// 零子进程、零 DLL。
 #[cfg(windows)]
 mod pe_png {
