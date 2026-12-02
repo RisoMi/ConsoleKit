@@ -16,7 +16,7 @@
 用户面向的是"我电脑上一切可被我驱动的东西"，而不是三个独立工具。
 
 新工程目录：`F:\AISpace\WorkBuddy\APP开发\APP-ConsoleKit\ConsoleKit`
-远程仓库：`https://github.com/RisoMi/ConsoleKit.git`
+远程仓库：`https://github.com/stonemii/ConsoleKit.git`
 
 ### 设计目标
 
