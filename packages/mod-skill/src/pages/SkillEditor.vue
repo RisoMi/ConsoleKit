@@ -1,8 +1,10 @@
 <script setup lang="ts">
 /**
  * S-03 技能编辑器（全屏）：48 工具条（返回 / 文件名 / 脏标记 / 生成 meta / 保存 / 预览）+ 左右分栏。
- * 左侧是**目录树**（对齐原版 SkillHub）：按文件夹分组、可折叠、可在任意层新建子文件夹、
- * 可删空文件夹；顶部两个入口分别「新建文件 / 新建文件夹」。
+ * 左侧是**目录树**（对齐原版 SkillHub）：按文件夹分组、可折叠、可在任意层新建文件与子文件夹、
+ * 可删空文件夹。点文件夹名 = 选中它作为**新建落点**（顶部两个入口落到该目录），
+ * 再点一次收起/展开；文件夹行的「＋」就地在该层新建；新建行可一键切「文件 / 文件夹」，
+ * 避免在文件夹入口里建出同名目录。
  * ⌘/Ctrl+S 保存（写盘前自动整目录备份，brief S-02/S-03）；未保存离开二次确认；
  * Esc 先退预览再退编辑器（brief §7 Esc 栈顺序）。
  */
@@ -62,11 +64,17 @@ onUnmounted(() => {
 // ---------------- 目录树 ----------------
 /** 折叠状态：相对目录 → 是否折叠（默认全部展开） */
 const collapsed = ref<Record<string, boolean>>({})
+/** 当前选中的目录（'' = 技能根）：顶部「新建文件 / 新建文件夹」的落点 */
+const activeDir = ref('')
 /** 新建态：kind + 父目录（'' = 根）；执行完清空 */
 const newMode = ref<{ kind: 'file' | 'dir'; parent: string } | null>(null)
 const newName = ref('')
 /** 新建输入框（创建后自动聚焦，子文件夹预填 `parent/` 时光标落在末尾） */
 const newInput = ref<HTMLInputElement | null>(null)
+/** v-for 里的字符串 ref 会收成数组（Vue 3.5），这里用函数 ref 保证拿到单个元素 */
+function bindNewInput(el: unknown) {
+  newInput.value = (el as HTMLInputElement | null) ?? null
+}
 /** 目录操作失败的提示（显示在侧栏底部，不弹窗打断编辑） */
 const treeError = ref('')
 /** 工具条右上角的一次性提示（保存 / 生成 meta 的反馈） */
@@ -96,11 +104,41 @@ function toggleDir(d: string) {
   collapsed.value = { ...collapsed.value, [d]: !collapsed.value[d] }
 }
 
+/** 点文件夹名：第一次选中（并展开），已选中时再点收起/展开 */
+function selectDir(d: string) {
+  if (activeDir.value !== d) {
+    activeDir.value = d
+    collapsed.value = { ...collapsed.value, [d]: false }
+    return
+  }
+  toggleDir(d)
+}
+
+/** 点根目录文件行 / 空白处：落点回到技能根 */
+function selectRoot() {
+  activeDir.value = ''
+}
+
+/** 目录被删 / 详情换了：落点回到技能根，避免指向不存在的路径 */
+watch(dirs, (list) => {
+  if (activeDir.value && !list.includes(activeDir.value)) activeDir.value = ''
+})
+
 /** 打开新建输入：子文件夹会把父路径预填好，光标落在末尾，接着打字即可 */
 function startNew(kind: 'file' | 'dir', parent = '') {
   treeError.value = ''
+  // 落点目录可能刚被删：兜底回技能根，免得新建行渲染不出来
+  if (parent && !dirs.value.includes(parent)) parent = ''
+  activeDir.value = parent
   newMode.value = { kind, parent }
   newName.value = parent ? `${parent}/` : ''
+  // 落点（含它每一层父目录）都展开，否则新建行会被折叠藏起来
+  if (parent) {
+    const next = { ...collapsed.value }
+    const parts = parent.split('/')
+    for (let i = 1; i <= parts.length; i++) next[parts.slice(0, i).join('/')] = false
+    collapsed.value = next
+  }
   void nextTick(() => {
     const el = newInput.value
     if (!el) return
@@ -108,6 +146,27 @@ function startNew(kind: 'file' | 'dir', parent = '') {
     el.setSelectionRange(el.value.length, el.value.length)
   })
 }
+
+/** 新建行里切换「文件 / 文件夹」（父路径前缀保留） */
+function setNewKind(kind: 'file' | 'dir') {
+  const mode = newMode.value
+  if (!mode || mode.kind === kind) return
+  newMode.value = { ...mode, kind }
+  treeError.value = ''
+  void nextTick(() => {
+    const el = newInput.value
+    if (!el) return
+    el.focus()
+    el.setSelectionRange(el.value.length, el.value.length)
+  })
+}
+
+/** 目录模式下名字带扩展名：多半是想建文件，给一句就地提示（不拦） */
+const newLooksLikeFile = computed(() => {
+  if (newMode.value?.kind !== 'dir') return false
+  const seg = newName.value.trim().split('/').pop() ?? ''
+  return /\.[A-Za-z0-9]{1,6}$/.test(seg)
+})
 
 function cancelNew() {
   newMode.value = null
@@ -119,18 +178,26 @@ async function commitNew() {
   const mode = newMode.value
   const d = store.detail
   if (!mode || !d) return
-  let raw = newName.value.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
-  if (!raw) {
+  let raw = newName.value.trim().replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+$/, '')
+  const parent = mode.parent
+  let namePart = raw
+  if (parent) {
+    // 从某个文件夹里点「＋」进来的：没写父路径就补上，只写了父路径则视为空名
+    if (raw === parent) namePart = ''
+    else if (raw.startsWith(parent + '/')) namePart = raw.slice(parent.length + 1)
+    else raw = `${parent}/${raw}`
+  }
+  if (!namePart.trim()) {
     treeError.value = mode.kind === 'dir' ? '文件夹名不能为空' : '文件名不能为空'
     return
   }
-  // 从某个文件夹里点「＋」进来的：没写父路径就补上
-  if (mode.parent && !raw.startsWith(mode.parent + '/')) raw = `${mode.parent}/${raw}`
   try {
     if (mode.kind === 'dir') {
       await ipc('skill', 'dir_create', { dir: d.dir, name: raw })
       await store.openDetail(d.id)
       collapsed.value = { ...collapsed.value, [raw]: false }
+      // 新建的文件夹直接接管落点，接着往里建文件不用再点一次
+      activeDir.value = raw
       flash(`已创建文件夹 ${raw}`)
     } else {
       await ipc('skill', 'save_file', { dir: d.dir, name: raw, content: '' })
@@ -477,12 +544,31 @@ async function leaveEditor() {
       <!-- S2 文件栏：目录树 -->
       <aside class="filetree">
         <div class="ft-head">
-          <span>文件 {{ files.length }}</span>
+          <button
+            v-if="activeDir"
+            class="ft-head-reset"
+            type="button"
+            title="点击回到技能根目录"
+            @click="selectRoot()"
+          >
+            落点 {{ activeDir }}
+          </button>
+          <span v-else>文件 {{ files.length }}</span>
           <span class="ft-tools">
-            <button class="ft-add" type="button" title="新建文件" @click="startNew('file')">
+            <button
+              class="ft-add"
+              type="button"
+              :title="activeDir ? `在 ${activeDir} 下新建文件` : '新建文件'"
+              @click="startNew('file', activeDir)"
+            >
               <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5L13 5.5v9h-9z" /></svg>
             </button>
-            <button class="ft-add" type="button" title="新建文件夹" @click="startNew('dir')">
+            <button
+              class="ft-add"
+              type="button"
+              :title="activeDir ? `在 ${activeDir} 下新建文件夹` : '新建文件夹'"
+              @click="startNew('dir', activeDir)"
+            >
               <svg viewBox="0 0 16 16" aria-hidden="true">
                 <path d="M1.5 4.5h5l1.2 1.4h6.8v7.6h-13z" />
               </svg>
@@ -490,24 +576,33 @@ async function leaveEditor() {
           </span>
         </div>
 
-        <div v-if="newMode" class="ft-new">
-          <input
-            ref="newInput"
-            v-model="newName"
-            class="ft-input"
-            :placeholder="
-              newMode.kind === 'dir'
-                ? newMode.parent
-                  ? `${newMode.parent}/子文件夹`
-                  : 'references/drafts'
-                : 'scripts/run.sh'
-            "
-            autofocus
-            @keydown.enter="commitNew"
-            @keydown.esc="cancelNew"
-          />
-          <button class="ft-mini" type="button" @click="commitNew">创建</button>
-          <button class="ft-mini" type="button" title="取消" @click="cancelNew">✕</button>
+        <!-- 新建输入：顶部按钮作用于技能根目录；文件夹里的「＋」就地渲染在那层下面 -->
+        <div v-if="newMode && !newMode.parent" class="ft-new">
+          <div class="ft-new-row">
+            <input
+              :ref="bindNewInput"
+              v-model="newName"
+              class="ft-input"
+              :placeholder="newMode.kind === 'dir' ? 'references/drafts' : 'scripts/run.sh'"
+              autofocus
+              @keydown.enter="commitNew"
+              @keydown.esc="cancelNew"
+            />
+            <button class="ft-mini" type="button" @click="commitNew">创建</button>
+            <button class="ft-mini" type="button" title="取消" @click="cancelNew">✕</button>
+          </div>
+          <div class="ft-new-meta">
+            <span class="ft-target">新建到 <b>技能根目录</b></span>
+            <button
+              class="ft-switch"
+              type="button"
+              :title="newMode.kind === 'dir' ? '改成新建文件' : '改成新建文件夹'"
+              @click="setNewKind(newMode.kind === 'dir' ? 'file' : 'dir')"
+            >
+              {{ newMode.kind === 'dir' ? '改为文件' : '改为文件夹' }}
+            </button>
+          </div>
+          <div v-if="newLooksLikeFile" class="ft-tip">这看着像文件名，点「改为文件」</div>
         </div>
 
         <div class="ft-list">
@@ -518,7 +613,7 @@ async function leaveEditor() {
             class="ft-row root"
             :class="{ active: f.name === activeFile }"
           >
-            <button class="ft-item" type="button" :title="f.name" @click="switchFile(f.name)">
+            <button class="ft-item" type="button" :title="f.name" @click="selectRoot(); switchFile(f.name)">
               <span class="ft-name">{{ f.name }}</span>
             </button>
             <button
@@ -534,13 +629,22 @@ async function leaveEditor() {
 
           <!-- 文件夹（含子文件夹，按层级缩进） -->
           <div v-for="d in dirs" :key="d" class="ft-dir">
-            <div class="ft-dir-row" :style="{ paddingLeft: `${6 + depthOf(d) * 12}px` }">
+            <div
+              class="ft-dir-row"
+              :class="{ selected: activeDir === d }"
+              :style="{ paddingLeft: `${6 + depthOf(d) * 12}px` }"
+            >
               <button class="ft-toggle" type="button" :title="collapsed[d] ? '展开' : '折叠'" @click="toggleDir(d)">
                 <svg class="ft-chev" :class="{ collapsed: collapsed[d] }" viewBox="0 0 16 16" aria-hidden="true">
                   <path d="M4.5 6.5 8 10l3.5-3.5" />
                 </svg>
               </button>
-              <button class="ft-dir-name" type="button" :title="d" @click="toggleDir(d)">
+              <button
+                class="ft-dir-name"
+                type="button"
+                :title="`选中 ${d}（新建落点）；再点一次折叠`"
+                @click="selectDir(d)"
+              >
                 <svg class="ft-folder" viewBox="0 0 16 16" aria-hidden="true">
                   <path d="M1.5 4.5h5l1.2 1.4h6.8v7.6h-13z" />
                 </svg>                <span class="ft-name">{{ d.slice(d.lastIndexOf('/') + 1) }}</span>
@@ -549,14 +653,46 @@ async function leaveEditor() {
               <button
                 class="ft-act"
                 type="button"
-                :title="`在 ${d} 下新建子文件夹`"
-                @click.stop="startNew('dir', d)"
+                :title="`在 ${d} 下新建`"
+                @click.stop="startNew('file', d)"
               >
                 ＋
               </button>
               <button class="ft-act danger" type="button" :title="`删除文件夹 ${d}`" @click.stop="deleteDir(d)">
                 ✕
               </button>
+            </div>
+            <!-- 在该文件夹下就地新建：默认文件，可一键切成文件夹 -->
+            <div
+              v-if="newMode && newMode.parent === d"
+              class="ft-new inline"
+              :style="{ marginLeft: `${14 + depthOf(d) * 12}px` }"
+            >
+              <div class="ft-new-row">
+                <input
+                  :ref="bindNewInput"
+                  v-model="newName"
+                  class="ft-input"
+                  :placeholder="newMode.kind === 'dir' ? '子文件夹名' : '文件名，如 notes.md'"
+                  autofocus
+                  @keydown.enter="commitNew"
+                  @keydown.esc="cancelNew"
+                />
+                <button class="ft-mini" type="button" @click="commitNew">创建</button>
+                <button class="ft-mini" type="button" title="取消" @click="cancelNew">✕</button>
+              </div>
+              <div class="ft-new-meta">
+                <span class="ft-target">新建到 <b>{{ d }}/</b></span>
+                <button
+                  class="ft-switch"
+                  type="button"
+                  :title="newMode.kind === 'dir' ? '改成新建文件' : '改成新建子文件夹'"
+                  @click="setNewKind(newMode.kind === 'dir' ? 'file' : 'dir')"
+                >
+                  {{ newMode.kind === 'dir' ? '改为文件' : '改为文件夹' }}
+                </button>
+              </div>
+              <div v-if="newLooksLikeFile" class="ft-tip">这看着像文件名，点「改为文件」</div>
             </div>
             <template v-if="!collapsed[d]">
               <div
@@ -704,6 +840,24 @@ async function leaveEditor() {
   display: inline-flex;
   gap: 2px;
 }
+/* 顶部左侧：有落点时显示「落点 X」，点一下回技能根 */
+.ft-head-reset {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-size: 11px;
+  color: var(--ck-accent);
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ft-head-reset:hover {
+  text-decoration: underline;
+}
 .ft-add {
   width: 22px;
   height: 22px;
@@ -729,9 +883,55 @@ async function leaveEditor() {
 }
 .ft-new {
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: 4px;
   padding: 0 4px 6px;
+}
+.ft-new-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.ft-new-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 2px;
+  font-size: 10px;
+  color: var(--ck-on-surface-3);
+}
+.ft-target {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ft-target b {
+  font-weight: 500;
+  color: var(--ck-on-surface-2);
+  font-family: var(--ck-mono);
+}
+.ft-switch {
+  flex: none;
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: 10px;
+  color: var(--ck-accent);
+  cursor: pointer;
+}
+.ft-switch:hover {
+  text-decoration: underline;
+}
+.ft-tip {
+  padding: 3px 6px;
+  border-radius: var(--ck-radius-s);
+  background: var(--ck-accent-soft);
+  font-size: 10px;
+  line-height: 14px;
+  color: var(--ck-on-surface-2);
 }
 .ft-input {
   flex: 1;
@@ -788,6 +988,17 @@ async function leaveEditor() {
 }
 .ft-row.active {
   background: var(--ck-accent-soft);
+}
+/* 选中的文件夹 = 新建落点（放 hover 之后，hover 不覆盖选中态） */
+.ft-dir-row.selected {
+  background: var(--ck-accent-soft);
+}
+.ft-dir-row.selected .ft-dir-name,
+.ft-dir-row.selected .ft-folder {
+  color: var(--ck-accent);
+}
+.ft-dir-row.selected .ft-folder {
+  stroke: var(--ck-accent);
 }
 .ft-item {
   flex: 1;

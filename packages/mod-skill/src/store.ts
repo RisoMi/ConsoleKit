@@ -255,6 +255,8 @@ export const useSkillStore = defineStore('skill', {
     async openDetail(id: string) {
       if (DEMO) {
         const hit = DEMO_SKILLS.find((s) => s.id === id)
+        // 主演示技能带一棵小目录树（根文件 + 一层子目录 + 子文件），供设计走查看编辑器目录树
+        const withTree = hit?.id === 'sk-1'
         this.detail = hit
           ? {
               id: hit.id,
@@ -272,8 +274,18 @@ export const useSkillStore = defineStore('skill', {
                   content: hit.content,
                   kind: 'text' as const,
                 },
+                ...(withTree
+                  ? [
+                      {
+                        name: 'references/notes.md',
+                        size: 9,
+                        content: '# 笔记\n',
+                        kind: 'text' as const,
+                      },
+                    ]
+                  : []),
               ],
-              dirs: [],
+              dirs: withTree ? ['references'] : [],
               meta: null,
             }
           : null
