@@ -90,6 +90,8 @@ body {
   display: flex;
   flex-direction: column;
   height: 100%;
+  /* AppMgr 的"底妆"：三层柔光叠在淡紫底上，玻璃层（顶栏/侧栏/卡片）透出这一层 */
+  background: var(--ck-glow-a), var(--ck-glow-b), var(--ck-glow-c), var(--ck-surface);
 }
 /* 内容区 padding 28 36 32 36，可用宽 1088（brief §3） */
 .app-content {

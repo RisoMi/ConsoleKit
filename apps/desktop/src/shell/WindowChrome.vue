@@ -121,8 +121,9 @@ async function windowAction(action: 'minimize' | 'toggleMaximize' | 'close') {
   width: 100%;
   padding-left: 20px;
   padding-right: 0;
-  background: var(--ck-surface);
-  border-bottom: 1px solid var(--ck-line);
+  /* 顶栏 = 半透明玻璃 + 白色发丝线（对齐 AppMgr .top-app-bar） */
+  background: var(--ck-glass);
+  border-bottom: 1px solid var(--ck-glass-line);
 }
 .chrome.mac {
   padding-right: 16px;

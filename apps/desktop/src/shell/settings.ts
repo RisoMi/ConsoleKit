@@ -5,12 +5,12 @@
 import { defineStore } from 'pinia'
 import { configGet, configSet, shellInfo, type ShellInfo } from '@ck/kernel'
 
-/** brief 定稿的七个强调色候选（默认蓝紫，对齐 tokens.css） */
-export const ACCENTS = ['#4C5BD4', '#3E6BD4', '#2C8FD6', '#E05252', '#7A63CF', '#DE8B2E', '#1F9D62'] as const
+/** 强调色候选 = AppMgr 的 6 套主题主色（靛蓝 / 翡翠 / 海蓝 / 琥珀 / 玫红 / 紫罗兰） */
+export const ACCENTS = ['#4A5BD4', '#1E6B52', '#00639B', '#7D5700', '#984061', '#6A4FA8'] as const
 
-/** 旧默认青绿——已存该值说明用户从未主动改色，迁移到新默认蓝紫 */
-const LEGACY_ACCENT = '#22867C'
-const DEFAULT_ACCENT = '#4C5BD4'
+/** 历史默认（青绿 / 早期蓝紫）：命中说明用户从未主动改色，迁移到 AppMgr 的靛蓝 */
+const LEGACY_ACCENTS = ['#22867C', '#4C5BD4']
+const DEFAULT_ACCENT = '#4A5BD4'
 
 export type ThemeMode = 'light' | 'dark' | 'auto'
 
@@ -64,7 +64,9 @@ export const useSettingsStore = defineStore('settings', {
           lastPathAt?: number
         }>('settings')
         // 主题色迁移：旧默认青绿视为「从未改过」，跟随新默认蓝紫
-        if (saved?.accent && saved.accent.toUpperCase() !== LEGACY_ACCENT) this.accent = saved.accent
+        if (saved?.accent && !LEGACY_ACCENTS.includes(saved.accent.toUpperCase())) {
+          this.accent = saved.accent
+        }
         if (saved?.theme) this.theme = saved.theme
         this.lastPath = saved?.lastPath ?? ''
         this.lastPathAt = saved?.lastPathAt ?? 0
