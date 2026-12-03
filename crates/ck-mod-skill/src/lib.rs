@@ -1599,6 +1599,39 @@ impl SkillHandle {
         Ok(serde_json::json!({ "deleted": rel }))
     }
 
+    /// 重命名技能目录内的文件 / 文件夹（相对路径；只改磁盘上的名字，索引里只记技能根）
+    fn rename(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let dir = str_arg(args, "dir")?;
+        let from = str_arg(args, "from")?;
+        let to = str_arg(args, "to")?;
+        let from_rel = from.trim().trim_matches('/').to_string();
+        let to_rel = to.trim().trim_matches('/').to_string();
+        if !is_safe_relative(&from_rel) || !is_safe_relative(&to_rel) {
+            return Err(KernelError::Module("非法的文件路径".into()));
+        }
+        if from_rel == to_rel {
+            return Ok(serde_json::json!({ "from": from_rel, "to": to_rel, "changed": false }));
+        }
+        if from_rel.eq_ignore_ascii_case("SKILL.md") {
+            return Err(KernelError::Module("SKILL.md 是技能主体，不能改名".into()));
+        }
+        let root = PathBuf::from(shellexpand_home(&dir));
+        let src = root.join(&from_rel);
+        let dst = root.join(&to_rel);
+        if !src.exists() {
+            return Err(KernelError::Module(format!("找不到 {from_rel}")));
+        }
+        if dst.exists() {
+            return Err(KernelError::Module(format!("「{to_rel}」已存在")));
+        }
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| KernelError::Module(e.to_string()))?;
+        }
+        std::fs::rename(&src, &dst)
+            .map_err(|e| KernelError::Module(format!("重命名失败：{e}")))?;
+        Ok(serde_json::json!({ "from": from_rel, "to": to_rel, "changed": true }))
+    }
+
     /// 读取图片文件并转 data URL（编辑器里内联预览；不把二进制塞进列表）
     fn file_data_url(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
         let dir = str_arg(args, "dir")?;
@@ -1890,6 +1923,10 @@ impl DomainModule for SkillModule {
             wrap("file_delete", {
                 let m = self.handle.clone();
                 move |args| m.file_delete(&args)
+            }),
+            wrap("rename", {
+                let m = self.handle.clone();
+                move |args| m.rename(&args)
             }),
             wrap("set_category", {
                 let m = self.handle.clone();
@@ -2522,6 +2559,63 @@ mod tests {
             .call(&db, DomainId::Skill, "create", serde_json::json!({ "name": "周报/生成2" }));
         assert!(no_space.is_err(), "技能名含路径分隔符应被拒绝");
 
+    /// 重命名：文件改名、目录改名（连带里面的内容）、重名拒绝、SKILL.md 保护
+    #[test]
+    fn rename_file_and_dir() {
+        let (db, _bus, registry, data) = setup();
+        let root = std::env::temp_dir().join(format!("ck-skill-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        make_skill_dir(&root, "gamma", "内容 G");
+        registry
+            .call(&db, DomainId::Skill, "scan", serde_json::json!({ "roots": [root.to_string_lossy()] }))
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+
+        let dir = root.join("gamma").to_string_lossy().to_string();
+
+        // 建个文件再改名
+        registry
+            .call(&db, DomainId::Skill, "save_file", serde_json::json!({ "dir": dir, "name": "草稿.md", "content": "# 草稿" }))
+            .unwrap();
+        registry
+            .call(&db, DomainId::Skill, "rename", serde_json::json!({ "dir": dir, "from": "草稿.md", "to": "notes.md" }))
+            .unwrap();
+        assert!(!Path::new(&dir).join("草稿.md").exists());
+        assert!(Path::new(&dir).join("notes.md").is_file());
+
+        // 目录改名，里面的文件跟着走
+        registry
+            .call(&db, DomainId::Skill, "dir_create", serde_json::json!({ "dir": dir, "name": "旧目录" }))
+            .unwrap();
+        registry
+            .call(&db, DomainId::Skill, "save_file", serde_json::json!({ "dir": dir, "name": "旧目录/a.md", "content": "a" }))
+            .unwrap();
+        registry
+            .call(&db, DomainId::Skill, "rename", serde_json::json!({ "dir": dir, "from": "旧目录", "to": "新目录" }))
+            .unwrap();
+        assert!(Path::new(&dir).join("新目录/a.md").is_file());
+
+        // 重名 / 非法路径 / SKILL.md 都应被挡
+        assert!(
+            registry
+                .call(&db, DomainId::Skill, "rename", serde_json::json!({ "dir": dir, "from": "notes.md", "to": "新目录" }))
+                .is_err(),
+            "目标已存在应拒绝"
+        );
+        assert!(
+            registry
+                .call(&db, DomainId::Skill, "rename", serde_json::json!({ "dir": dir, "from": "notes.md", "to": "../逃逸.md" }))
+                .is_err(),
+            "跳出技能根应拒绝"
+        );
+        assert!(
+            registry
+                .call(&db, DomainId::Skill, "rename", serde_json::json!({ "dir": dir, "from": "SKILL.md", "to": "README.md" }))
+                .is_err(),
+            "SKILL.md 不能改名"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&data);
     }
 }
