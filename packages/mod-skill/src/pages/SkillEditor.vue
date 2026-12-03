@@ -106,6 +106,8 @@ function toggleDir(d: string) {
 
 /** 点文件夹名：第一次选中（并展开），已选中时再点收起/展开 */
 function selectDir(d: string) {
+  // 换了个目录就收起还空着的新建行，别让它一直挂在树上
+  if (newMode.value && newMode.value.parent !== d && !newName.value.trim()) cancelNew()
   if (activeDir.value !== d) {
     activeDir.value = d
     collapsed.value = { ...collapsed.value, [d]: false }
@@ -124,14 +126,14 @@ watch(dirs, (list) => {
   if (activeDir.value && !list.includes(activeDir.value)) activeDir.value = ''
 })
 
-/** 打开新建输入：子文件夹会把父路径预填好，光标落在末尾，接着打字即可 */
+/** 打开新建输入：输入框只收名字，落点由「新建到 X/」那行表达（不再预填父路径） */
 function startNew(kind: 'file' | 'dir', parent = '') {
   treeError.value = ''
   // 落点目录可能刚被删：兜底回技能根，免得新建行渲染不出来
   if (parent && !dirs.value.includes(parent)) parent = ''
   activeDir.value = parent
   newMode.value = { kind, parent }
-  newName.value = parent ? `${parent}/` : ''
+  newName.value = ''
   // 落点（含它每一层父目录）都展开，否则新建行会被折叠藏起来
   if (parent) {
     const next = { ...collapsed.value }
@@ -140,14 +142,11 @@ function startNew(kind: 'file' | 'dir', parent = '') {
     collapsed.value = next
   }
   void nextTick(() => {
-    const el = newInput.value
-    if (!el) return
-    el.focus()
-    el.setSelectionRange(el.value.length, el.value.length)
+    newInput.value?.focus()
   })
 }
 
-/** 新建行里切换「文件 / 文件夹」（父路径前缀保留） */
+/** 新建行里切换「文件 / 文件夹」（名字保留，只换类型） */
 function setNewKind(kind: 'file' | 'dir') {
   const mode = newMode.value
   if (!mode || mode.kind === kind) return
@@ -178,33 +177,29 @@ async function commitNew() {
   const mode = newMode.value
   const d = store.detail
   if (!mode || !d) return
-  let raw = newName.value.trim().replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+$/, '')
   const parent = mode.parent
-  let namePart = raw
-  if (parent) {
-    // 从某个文件夹里点「＋」进来的：没写父路径就补上，只写了父路径则视为空名
-    if (raw === parent) namePart = ''
-    else if (raw.startsWith(parent + '/')) namePart = raw.slice(parent.length + 1)
-    else raw = `${parent}/${raw}`
-  }
-  if (!namePart.trim()) {
+  // 输入框只收名字：允许顺手打子路径（drafts/a.md），也容忍把父路径一起打进来
+  let name = newName.value.trim().replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+$/, '')
+  if (parent && name.startsWith(parent + '/')) name = name.slice(parent.length + 1)
+  if (!name.trim()) {
     treeError.value = mode.kind === 'dir' ? '文件夹名不能为空' : '文件名不能为空'
     return
   }
+  const full = parent ? `${parent}/${name}` : name
   try {
     if (mode.kind === 'dir') {
-      await ipc('skill', 'dir_create', { dir: d.dir, name: raw })
+      await ipc('skill', 'dir_create', { dir: d.dir, name: full })
       await store.openDetail(d.id)
-      collapsed.value = { ...collapsed.value, [raw]: false }
+      collapsed.value = { ...collapsed.value, [full]: false }
       // 新建的文件夹直接接管落点，接着往里建文件不用再点一次
-      activeDir.value = raw
-      flash(`已创建文件夹 ${raw}`)
+      activeDir.value = full
+      flash(`已创建文件夹 ${full}`)
     } else {
-      await ipc('skill', 'save_file', { dir: d.dir, name: raw, content: '' })
+      await ipc('skill', 'save_file', { dir: d.dir, name: full, content: '' })
       await store.openDetail(d.id)
       cancelNew()
-      await switchFile(raw)
-      flash(`已创建文件 ${raw}`)
+      await switchFile(full)
+      flash(`已创建文件 ${full}`)
       return
     }
     cancelNew()
@@ -283,6 +278,8 @@ function doSwitchFile(name: string) {
 }
 
 function switchFile(name: string) {
+  // 打开别的文件时收起还空着的新建行
+  if (!newName.value.trim()) cancelNew()
   if (name === activeFile.value) return
   if (dirty.value) {
     confirmThen('放弃未保存的修改？', `${activeFile.value} 有未保存的修改，切换文件会丢弃它。`, '丢弃并切换', () =>
@@ -583,12 +580,14 @@ async function leaveEditor() {
               :ref="bindNewInput"
               v-model="newName"
               class="ft-input"
-              :placeholder="newMode.kind === 'dir' ? 'references/drafts' : 'scripts/run.sh'"
+              :placeholder="newMode.kind === 'dir' ? '文件夹名' : '文件名'"
               autofocus
               @keydown.enter="commitNew"
               @keydown.esc="cancelNew"
             />
-            <button class="ft-mini" type="button" @click="commitNew">创建</button>
+            <button class="ft-mini" type="button" :disabled="!newName.trim()" @click="commitNew">
+              创建
+            </button>
             <button class="ft-mini" type="button" title="取消" @click="cancelNew">✕</button>
           </div>
           <div class="ft-new-meta">
@@ -653,7 +652,7 @@ async function leaveEditor() {
               <button
                 class="ft-act"
                 type="button"
-                :title="`在 ${d} 下新建`"
+                :title="`在 ${d} 下新建文件`"
                 @click.stop="startNew('file', d)"
               >
                 ＋
@@ -673,12 +672,14 @@ async function leaveEditor() {
                   :ref="bindNewInput"
                   v-model="newName"
                   class="ft-input"
-                  :placeholder="newMode.kind === 'dir' ? '子文件夹名' : '文件名，如 notes.md'"
+                  :placeholder="newMode.kind === 'dir' ? '文件夹名' : '文件名'"
                   autofocus
                   @keydown.enter="commitNew"
                   @keydown.esc="cancelNew"
                 />
-                <button class="ft-mini" type="button" @click="commitNew">创建</button>
+                <button class="ft-mini" type="button" :disabled="!newName.trim()" @click="commitNew">
+              创建
+            </button>
                 <button class="ft-mini" type="button" title="取消" @click="cancelNew">✕</button>
               </div>
               <div class="ft-new-meta">
@@ -964,6 +965,14 @@ async function leaveEditor() {
   color: var(--ck-accent);
   border-color: var(--ck-accent);
 }
+.ft-mini:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.ft-mini:disabled:hover {
+  color: var(--ck-on-surface-2);
+  border-color: var(--ck-line);
+}
 .ft-list {
   flex: 1;
   min-height: 0;
@@ -1097,6 +1106,10 @@ async function leaveEditor() {
   font-size: 11px;
   cursor: pointer;
   opacity: 0;
+}
+/* 新建入口常显（半透明），否则不 hover 就找不到；删除仍只在 hover 出现 */
+.ft-dir-row .ft-act:not(.danger) {
+  opacity: 0.5;
 }
 .ft-row:hover .ft-act,
 .ft-dir-row:hover .ft-act,
