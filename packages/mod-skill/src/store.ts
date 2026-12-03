@@ -109,6 +109,10 @@ export const useSkillStore = defineStore('skill', {
     syncProgress: null as SyncProgress | null,
     syncSummary: null as { summary: Record<string, number>; seq: number } | null,
     loading: false,
+    /** 「本地技能」来源 id（新建技能的落点，后端固定为 local） */
+    localSourceId: null as string | null,
+    /** 本地技能目录（<data>/skills），用于新建弹窗提示 */
+    localRoot: '',
   }),
 
   getters: {
@@ -242,14 +246,39 @@ export const useSkillStore = defineStore('skill', {
       }
       this.loading = true
       try {
-        const data = await ipc<{ sources: SourceRow[]; skills: IndexRow[] }>('skill', 'list')
+        const data = await ipc<{
+          sources: SourceRow[]
+          skills: IndexRow[]
+          localSourceId?: string | null
+          localRoot?: string
+        }>('skill', 'list')
         this.sources = data.sources
         this.installPoints = data.skills
+        this.localSourceId = data.localSourceId ?? null
+        this.localRoot = data.localRoot ?? ''
       } catch {
         // 非 tauri 运行时静默
       } finally {
         this.loading = false
       }
+    },
+
+    /**
+     * 新建技能：落在「本地技能」来源（`<data>/skills/<name>/SKILL.md`），
+     * 本地这份是主记录，之后用 sync() 主动复制到 Claude / Codex 等来源。
+     */
+    async create(
+      name: string,
+      description: string
+    ): Promise<{ id: string; name: string; dir: string; sourceId: string }> {
+      if (DEMO) throw new Error('演示态无法新建技能')
+      const r = await ipc<{ id: string; name: string; dir: string; sourceId: string }>(
+        'skill',
+        'create',
+        { name, description }
+      )
+      await this.load()
+      return r
     },
 
     async openDetail(id: string) {

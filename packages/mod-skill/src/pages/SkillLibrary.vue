@@ -64,6 +64,53 @@ async function confirmImport() {
   }
 }
 
+// S-04 新建技能：先落在「本地技能」来源，之后用「同步」复制到 Claude / Codex 等来源
+const createOpen = ref(false)
+const creating = ref(false)
+const createForm = ref({ name: '', description: '' })
+const createError = ref('')
+
+function openCreate() {
+  createForm.value = { name: '', description: '' }
+  createError.value = ''
+  createOpen.value = true
+  // Esc 一次退一层：先关弹窗，别把外层页面一起退掉
+  escStack.push('drawer', () => {
+    createOpen.value = false
+    return true
+  })
+}
+
+function closeCreate() {
+  // pop 会执行上面那层 onClose（把 createOpen 置 false）；栈里没有时兜底直接关
+  escStack.pop('drawer')
+  createOpen.value = false
+}
+
+async function confirmCreate() {
+  const name = createForm.value.name.trim()
+  if (!name) {
+    createError.value = '技能名不能为空'
+    return
+  }
+  creating.value = true
+  createError.value = ''
+  try {
+    const r = await store.create(name, createForm.value.description.trim())
+    closeCreate()
+    toasts.value?.pushToast({
+      tone: 'success',
+      title: `已新建「${r.name}」`,
+      subtitle: '本地技能 · 需要时再同步到其他来源',
+    })
+    void router.push({ path: '/skill/editor', query: { id: r.id } })
+  } catch (e) {
+    createError.value = String(e)
+  } finally {
+    creating.value = false
+  }
+}
+
 async function exportSkill(id: string) {
   try {
     const r = await store.exportSkill(id)
@@ -421,6 +468,7 @@ watch(
       @back="router.push('/')"
     >
       <template #actions>
+        <button class="btn primary" type="button" @click="openCreate">新建技能</button>
         <button class="btn ghost" type="button" :disabled="store.loading" @click="store.scan()">
           {{ store.scanProgress ? '扫描中…' : '扫描技能目录' }}
         </button>
@@ -745,6 +793,51 @@ watch(
       @confirm="confirmCatDeleteYes"
       @cancel="confirmCatDelete = null"
     />
+
+    <!-- S-04 新建技能：只有名称与描述，落本地来源，建完直接进编辑器 -->
+    <Teleport to="body">
+      <div v-if="createOpen" class="scrim" @click.self="closeCreate">
+        <div class="wizard create-dialog">
+          <div class="insp-head">
+            <h2>新建技能</h2>
+            <span class="step-tag">本地</span>
+            <span class="spacer" />
+            <CloseButton @close="closeCreate" />
+          </div>
+
+          <div class="wz-section">
+            <div class="wz-label">技能名（同时决定本地目录名）</div>
+            <input
+              v-model="createForm.name"
+              class="wz-input"
+              placeholder="例如：周报生成"
+              maxlength="60"
+              @keydown.enter="confirmCreate"
+            />
+            <div class="wz-label" style="margin-top: 10px">描述（可选，写进 SKILL.md 的 frontmatter）</div>
+            <input
+              v-model="createForm.description"
+              class="wz-input"
+              placeholder="一句话说明它做什么、什么时候用"
+              @keydown.enter="confirmCreate"
+            />
+          </div>
+
+          <p class="wz-hint">
+            新技能先建在「本地技能」目录
+            <b v-if="store.localRoot" class="mono">{{ store.localRoot }}</b>
+            ，本地这份是主记录；要装到 Claude / Codex 等来源，在详情里点「同步」。
+          </p>
+
+          <div v-if="createError" class="wz-error">{{ createError }}</div>
+          <div class="wz-actions">
+            <button class="btn primary" type="button" :disabled="creating" @click="confirmCreate">
+              {{ creating ? '创建中…' : '创建并打开编辑器' }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
 
     <!-- G-01 ★★ 导入向导（两步；Esc 经抽屉层关闭） -->
     <Teleport to="body">
@@ -1771,6 +1864,34 @@ watch(
 .wz-label {
   font-size: 11px;
   color: var(--ck-on-surface-3);
+}
+.wz-input {
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--ck-line-strong);
+  border-radius: var(--ck-radius-m);
+  background: var(--ck-panel-sunken);
+  color: var(--ck-on-surface);
+  font-size: 12px;
+  font-family: var(--ck-font);
+  outline: none;
+}
+.wz-input:focus {
+  border-color: var(--ck-accent);
+}
+.wz-hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 17px;
+  color: var(--ck-on-surface-3);
+}
+.wz-hint b {
+  color: var(--ck-on-surface-2);
+  font-weight: 500;
+  word-break: break-all;
+}
+.create-dialog {
+  max-height: none;
 }
 .wz-src {
   display: flex;

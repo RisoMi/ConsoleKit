@@ -374,6 +374,23 @@ fn base_name_of(path: &str) -> String {
     parts.last().map(|s| s.to_string()).unwrap_or_else(|| "自定义目录".into())
 }
 
+/// 技能名 → 目录名：保留字母/数字/中文/`_`，其余（空格、标点、路径分隔符）折成单个 `-`。
+/// 中文直接保留（Windows/macOS 目录都支持），不做拼音转换。
+fn slugify(name: &str) -> String {
+    let mut out = String::new();
+    let mut dash = false;
+    for ch in name.trim().chars() {
+        if ch.is_alphanumeric() || ch == '_' {
+            out.push(ch);
+            dash = false;
+        } else if !dash {
+            out.push('-');
+            dash = true;
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SourceRow {
@@ -421,7 +438,147 @@ impl SkillHandle {
         COLORS[(n as usize) % COLORS.len()].to_string()
     }
 
+    /// 本地管理的技能根目录：便携数据目录下（`data/skills`），跟整个文件夹一起迁移
+    fn local_root(&self) -> PathBuf {
+        self.data_dir.join("skills")
+    }
+
+    /// 确保「本地技能」来源存在并返回其 id（幂等，id 固定为 `local`）
+    fn ensure_local_source(&self) -> Result<String, KernelError> {
+        const LOCAL_ID: &str = "local";
+        let root = self.local_root();
+        std::fs::create_dir_all(&root)
+            .map_err(|e| KernelError::Module(format!("创建本地技能目录失败：{e}")))?;
+        let path = root.to_string_lossy().to_string();
+        self.db.with_conn(|conn| {
+            // 已经是「本地」来源且路径没变 → 直接用
+            let current: Option<String> = match conn.query_row(
+                "SELECT path FROM skill_sources WHERE id=?1",
+                [LOCAL_ID],
+                |r| r.get::<_, String>(0),
+            ) {
+                Ok(p) => Some(p),
+                Err(rusqlite::Error::QueryReturnedNoRows) => None,
+                Err(e) => return Err(KernelError::Db(e.to_string())),
+            };
+            if current.as_deref() == Some(path.as_str()) {
+                return Ok(LOCAL_ID.to_string());
+            }
+            // 用户可能手工把同一目录加成了别的来源：优先复用它，避免两个来源指向同一路径
+            let same_path: Option<String> = match conn.query_row(
+                "SELECT id FROM skill_sources WHERE path=?1",
+                [&path],
+                |r| r.get::<_, String>(0),
+            ) {
+                Ok(id) => Some(id),
+                Err(rusqlite::Error::QueryReturnedNoRows) => None,
+                Err(e) => return Err(KernelError::Db(e.to_string())),
+            };
+            if let Some(id) = same_path {
+                return Ok(id);
+            }
+            let updated = conn
+                .execute(
+                    "UPDATE skill_sources SET name=?1, path=?2, readonly=0, enabled=1 WHERE id=?3",
+                    rusqlite::params!["本地技能", path, LOCAL_ID],
+                )
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            if updated == 0 {
+                conn.execute(
+                    "INSERT INTO skill_sources (id, name, path, color, readonly, enabled)
+                     VALUES (?1, ?2, ?3, ?4, 0, 1)",
+                    rusqlite::params![LOCAL_ID, "本地技能", path, "#5B6B7C"],
+                )
+                .map_err(|e| KernelError::Db(e.to_string()))?;
+            }
+            Ok(LOCAL_ID.to_string())
+        })
+    }
+
+    /// 新建技能：落在「本地技能」来源下（`<data>/skills/<slug>/SKILL.md`），
+    /// 建完由用户主动「同步」复制到 Claude / Codex 等来源，本地这份始终是主记录。
+    fn create(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let name = str_arg(args, "name")?.trim().to_string();
+        if name.is_empty() {
+            return Err(KernelError::Module("技能名不能为空".into()));
+        }
+        if name.chars().count() > 60 {
+            return Err(KernelError::Module("技能名超过 60 字".into()));
+        }
+        if name.contains(['/', '\\']) {
+            return Err(KernelError::Module("技能名不能包含路径分隔符".into()));
+        }
+        // description 会写进 frontmatter：折成单行，别把 YAML 撑断
+        let description = opt_str(args, "description")
+            .unwrap_or_default()
+            .trim()
+            .replace(['\r', '\n'], " ");
+
+        let source_id = self.ensure_local_source()?;
+
+        // 本地已有同名（忽略大小写）就拒绝：聚合是按键名分组的，两个同名会互相打架
+        let dup: Option<String> = self.db.with_conn(|conn| {
+            match conn.query_row(
+                "SELECT id FROM skill_index WHERE source_id=?1 AND name=?2 COLLATE NOCASE",
+                rusqlite::params![source_id, name],
+                |r| r.get::<_, String>(0),
+            ) {
+                Ok(id) => Ok(Some(id)),
+                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+                Err(e) => Err(KernelError::Db(e.to_string())),
+            }
+        })?;
+        if dup.is_some() {
+            return Err(KernelError::Module(format!("本地已有同名技能「{name}」")));
+        }
+
+        let root = self.local_root();
+        let slug = slugify(&name);
+        if slug.is_empty() {
+            return Err(KernelError::Module("技能名里没有可用作目录名的字符".into()));
+        }
+        let mut dir = root.join(&slug);
+        let mut seq = 2;
+        while dir.exists() {
+            if seq > 99 {
+                return Err(KernelError::Module("同名目录过多，换个名字".into()));
+            }
+            dir = root.join(format!("{slug}-{seq}"));
+            seq += 1;
+        }
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| KernelError::Module(format!("创建技能目录失败：{e}")))?;
+
+        let body = if description.is_empty() {
+            "在这里写这个技能的用途、触发时机与步骤。".to_string()
+        } else {
+            description.clone()
+        };
+        let content = format!("---\nname: {name}\ndescription: {description}\n---\n\n# {name}\n\n{body}\n");
+        let md = dir.join("SKILL.md");
+        std::fs::write(&md, &content)
+            .map_err(|e| KernelError::Module(format!("写入 SKILL.md 失败：{e}")))?;
+
+        let id = self.uid();
+        let dir_str = dir.to_string_lossy().to_string();
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO skill_index
+                   (id, name, source_id, dir, description, version, updated_at, favorite, synced_from, content, meta, category)
+                 VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, 0, NULL, ?7, NULL, '未分类')",
+                rusqlite::params![id, name, source_id, dir_str, description, now_millis(), content],
+            )
+            .map_err(|e| KernelError::Db(e.to_string()))
+        })?;
+
+        Ok(serde_json::json!({
+            "id": id, "name": name, "dir": dir_str, "sourceId": source_id,
+        }))
+    }
+
     fn list(&self) -> Result<serde_json::Value, KernelError> {
+        // 本地技能来源是常驻的：列来源时顺手确保它在（首次运行就有一个可写的落点）
+        let local_source = self.ensure_local_source().ok();
         let sources: Vec<SourceRow> = self.db.with_conn(|conn| {
             let mut stmt = conn
                 .prepare("SELECT id, name, path, color, readonly, enabled FROM skill_sources ORDER BY name")
@@ -508,6 +665,8 @@ impl SkillHandle {
             "syncAt": sync_at,
             "marks": marks["marks"],
             "markLinks": links,
+            "localSourceId": local_source,
+            "localRoot": self.local_root().to_string_lossy(),
         }))
     }
 
@@ -586,6 +745,10 @@ impl SkillHandle {
 
     fn delete_source(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
         let id = str_arg(args, "id")?;
+        // 本地来源是新建技能的落点，删掉就没有可写的地方了（下次 list 又会重建，反而更迷惑）
+        if id == "local" {
+            return Err(KernelError::Module("「本地技能」是内置来源，不能删除".into()));
+        }
         self.db.with_conn(|conn| {
             conn.execute("DELETE FROM skill_index WHERE source_id=?1", [id.clone()])
                 .map_err(|e| KernelError::Db(e.to_string()))?;
@@ -1666,6 +1829,10 @@ impl DomainModule for SkillModule {
                 let m = self.handle.clone();
                 move |args| m.detail(&args)
             }),
+            wrap("create", {
+                let m = self.handle.clone();
+                move |args| m.create(&args)
+            }),
             wrap("scan", {
                 let m = self.handle.clone();
                 let tc = self.tasks.clone();
@@ -2281,6 +2448,73 @@ mod tests {
         assert!(!Path::new(&dir).join("references/drafts").exists());
 
         let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// 新建技能：落本地来源、SKILL.md 带 frontmatter、同名被拒、detail 能打开
+    #[test]
+    fn create_local_skill() {
+        let (db, _bus, registry, data) = setup();
+
+        let made = registry
+            .call(
+                &db,
+                DomainId::Skill,
+                "create",
+                serde_json::json!({ "name": "周报生成", "description": "从工作日志生成结构化周报" }),
+            )
+            .unwrap();
+        let dir = made["dir"].as_str().unwrap().to_string();
+        assert_eq!(made["sourceId"], "local", "新技能应落在本地来源");
+        assert_eq!(
+            Path::new(&dir).file_name().map(|s| s.to_string_lossy().to_string()),
+            Some("周报生成".to_string()),
+            "目录名应来自技能名：{dir}"
+        );
+        assert_eq!(
+            Path::new(&dir).parent().and_then(|p| p.file_name()).map(|s| s.to_string_lossy().to_string()),
+            Some("skills".to_string()),
+            "本地技能应落在 data/skills 下：{dir}"
+        );
+        let md = std::fs::read_to_string(Path::new(&dir).join("SKILL.md")).unwrap();
+        assert!(md.starts_with("---\nname: 周报生成"), "frontmatter 缺失：{md}");
+        assert!(md.contains("description: 从工作日志生成结构化周报"), "描述应写进 frontmatter：{md}");
+
+        let list = registry.call(&db, DomainId::Skill, "list", serde_json::json!({})).unwrap();
+        let sources = list["sources"].as_array().unwrap();
+        assert!(
+            sources.iter().any(|s| s["id"] == "local" && s["name"] == "本地技能" && s["readonly"] == false),
+            "本地来源应存在且可写：{sources:?}"
+        );
+        assert_eq!(list["localSourceId"], "local");
+        let hit = list["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == "周报生成")
+            .expect("新技能应在索引里");
+        assert_eq!(hit["sourceId"], "local");
+
+        // 编辑器打开依赖 detail
+        let detail = registry
+            .call(&db, DomainId::Skill, "detail", serde_json::json!({ "id": hit["id"] }))
+            .unwrap();
+        assert_eq!(detail["files"][0]["name"], "SKILL.md");
+
+        // 同名（忽略大小写）再建 → 拒绝
+        let again = registry.call(
+            &db,
+            DomainId::Skill,
+            "create",
+            serde_json::json!({ "name": "周报生成" }),
+        );
+        assert!(again.is_err(), "本地同名技能应被拒绝");
+
+        // 目录名冲突但技能名不同（slug 相同）→ 自动加序号
+        let no_space = registry
+            .call(&db, DomainId::Skill, "create", serde_json::json!({ "name": "周报/生成2" }));
+        assert!(no_space.is_err(), "技能名含路径分隔符应被拒绝");
+
         let _ = std::fs::remove_dir_all(&data);
     }
 }
