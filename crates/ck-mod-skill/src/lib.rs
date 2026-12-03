@@ -2559,6 +2559,9 @@ mod tests {
             .call(&db, DomainId::Skill, "create", serde_json::json!({ "name": "周报/生成2" }));
         assert!(no_space.is_err(), "技能名含路径分隔符应被拒绝");
 
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
     /// 重命名：文件改名、目录改名（连带里面的内容）、重名拒绝、SKILL.md 保护
     #[test]
     fn rename_file_and_dir() {
