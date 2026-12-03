@@ -474,6 +474,8 @@ const LONG_PRESS_TOLERANCE = 8 // px，单轴位移超过即取消长按（原�
 const dragIds = ref<number[]>([])
 const dropPill = ref<string | null>(null)
 const dropCardId = ref<number | null>(null)
+/** 插入点在目标卡的右半边（松手插到它之后），随指针在卡片左右半区切换 */
+const dropAfter = ref(false)
 /** 悬停在某张卡上「停住」的目标：松手就与它合成一个组合（原版吸附成组） */
 const snapCardId = ref<number | null>(null)
 const SNAP_MS = 620
@@ -552,6 +554,8 @@ function hitTest(x: number, y: number): {
   catKey: string | null
   cardId: number | null
   comboId: number | null
+  /** 指针落在目标卡的右半边 → 插入点在该卡之后 */
+  cardAfter: boolean
 } {
   const el = document.elementFromPoint(x, y) as HTMLElement | null
   const cat = el?.closest('[data-cat-key]') as HTMLElement | null
@@ -560,7 +564,12 @@ function hitTest(x: number, y: number): {
   const catKey = cat?.dataset.catKey ?? null
   const cardId = card?.dataset.appId ? Number(card.dataset.appId) : null
   const comboId = combo?.dataset.comboId ? Number(combo.dataset.comboId) : null
-  return { catKey: catKey === '全部' ? null : catKey, cardId, comboId }
+  let cardAfter = false
+  if (card) {
+    const rect = card.getBoundingClientRect()
+    cardAfter = x > rect.left + rect.width / 2
+  }
+  return { catKey: catKey === '全部' ? null : catKey, cardId, comboId, cardAfter }
 }
 
 /** 按下即捕获指针：即便光标移出卡片（分类区/另一张卡）也能持续收到 move/up */
@@ -615,6 +624,7 @@ function onCardPointerMove(e: PointerEvent) {
     // 拖到本次没在动的卡上 → 高亮为排序目标（拖一整批时不会落到自己身上）
     const target = hit.cardId !== null && !dragIds.value.includes(hit.cardId) ? hit.cardId : null
     dropCardId.value = target
+    dropAfter.value = target !== null && hit.cardAfter
     // 组合不能并进组合（同原版「组卡不能并进组卡」）：拖组合时不高亮别的组合
     dropComboId.value = pressCombo ? null : hit.comboId
     // 在另一张卡上停住 → 吸附成组（分类卡 / 组合瓦片上不停留，语义不同）
@@ -655,6 +665,7 @@ function onCardPointerMove(e: PointerEvent) {
   dropPill.value = hit.catKey
   dropComboId.value = pressCombo ? null : hit.comboId
   dropCardId.value = null
+  dropAfter.value = false
 }
 
 /** 松手：优先归类到分类卡；否则若落在另一张卡上则排序；都没有则当普通点击处理 */
@@ -670,6 +681,7 @@ function onCardPointerUp(e: PointerEvent) {
   const catKey = dropPill.value
   const comboId = dropComboId.value
   const targetId = dropCardId.value
+  const targetAfter = dropAfter.value
   const snapTarget = snapCardId.value
   const ids = dragIds.value
   /** 本次拖的是组合：落到别的组合上不做「并入」（整组塞进另一组没有意义） */
@@ -681,6 +693,7 @@ function onCardPointerUp(e: PointerEvent) {
   dropPill.value = null
   dropComboId.value = null
   dropCardId.value = null
+  dropAfter.value = false
   dragGhost.value = null
   dragComboId.value = null
   clearSnap()
@@ -725,7 +738,7 @@ function onCardPointerUp(e: PointerEvent) {
       })
     })
   } else if (targetId !== null) {
-    reorder(ids, targetId)
+    reorder(ids, targetId, targetAfter)
   }
 }
 
@@ -743,6 +756,7 @@ function onGlobalPointerUp() {
   dropPill.value = null
   dropComboId.value = null
   dropCardId.value = null
+  dropAfter.value = false
   dragGhost.value = null
   dragComboId.value = null
   clearSnap()
@@ -752,14 +766,14 @@ function onGlobalPointerUp() {
   suppressClick = true
 }
 
-/** 把 moving 里的 id 按现有顺序整体插到 target 前面 */
-function reorder(moving: number[], target: number) {
+/** 把 moving 里的 id 按现有顺序整体插到 target 前（after=true 则插到它后面） */
+function reorder(moving: number[], target: number, after = false) {
   if (!moving.length || moving.includes(target)) return
   const movingSet = new Set(moving)
   const order = store.items.map((i) => i.id).filter((id) => !movingSet.has(id))
   const to = order.indexOf(target)
   if (to < 0) return
-  order.splice(to, 0, ...moving)
+  order.splice(after ? to + 1 : to, 0, ...moving)
   void store.setOrder(order)
 }
 
@@ -1045,8 +1059,10 @@ function onAssignChange() {
             'launch-fx': launchFxId === n.item.id,
             checked: store.selecting && store.selected.includes(n.item.id),
             wiggle: store.selecting,
-            'drop-sort-target': dropCardId === n.item.id,
+            'drop-insert-before': dropCardId === n.item.id && !dropAfter && snapCardId !== n.item.id,
+            'drop-insert-after': dropCardId === n.item.id && dropAfter && snapCardId !== n.item.id,
             'drop-merge': snapCardId === n.item.id,
+            dragging: dragIds.includes(n.item.id),
           }"
           :style="store.selecting ? { '--wiggle-delay': `${-(idx % 6) * 0.06}s` } : null"
           :data-app-id="n.item.id"
@@ -1712,10 +1728,7 @@ function onAssignChange() {
   outline: 2px dashed #fff;
   outline-offset: -4px;
 }
-/* 拖动中：瓦片淡出，表示这一组已经「拿在手上」 */
-.combo-card.dragging {
-  opacity: 0.45;
-}
+/* 拖动中的淡出统一由 .card.dragging 处理（组合瓦片也是 .card） */
 
 /* ===== 组合弹窗 ===== */
 .combo-dialog {
@@ -2470,9 +2483,34 @@ function onAssignChange() {
   color: var(--ck-on-surface-3);
   font-size: 11px;
 }
-/* 拖拽排序目标：左侧一条强调线 */
-.card.drop-sort-target {
-  box-shadow: inset 3px 0 0 var(--ck-accent);
+/* 拖拽排序的插入位置：卡片内侧一条圆角高亮游标（原先的「目标卡左边框」已移除）
+   指针在卡片左半区 → 游标在左缘（插到它前面）；右半区 → 右缘（插到它后面），落点与游标一致 */
+.card.drop-insert-before::before,
+.card.drop-insert-after::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  width: 3px;
+  height: 58%;
+  transform: translateY(-50%);
+  border-radius: 999px;
+  background: var(--ck-accent);
+  /* 一圈底色描边把游标从卡片背景里「抠」出来，避免看着像卡片边框 */
+  box-shadow:
+    0 0 0 1px var(--ck-panel),
+    0 0 8px color-mix(in srgb, var(--ck-accent) 55%, transparent);
+  pointer-events: none;
+  z-index: 2;
+}
+.card.drop-insert-before::before {
+  left: 1px;
+}
+.card.drop-insert-after::after {
+  right: 1px;
+}
+/* 正在被拖动的卡：淡出，表示它已经「拿在手上」，网格里留出空位 */
+.card.dragging {
+  opacity: 0.45;
 }
 /* 停住吸附成组：虚线框 + 轻微放大，明确「松手就合并」 */
 .card.drop-merge {
