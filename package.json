@@ -7,12 +7,14 @@
     "dev": "pnpm --filter @ck/desktop dev",
     "build": "pnpm --filter @ck/desktop build",
     "typecheck": "pnpm -r --if-present typecheck",
-    "lint": "eslint packages apps --ext .ts",
+    "lint": "eslint packages apps --ext .ts,.vue",
     "test": "pnpm --filter @ck/kernel test && cargo test --workspace"
   },
   "devDependencies": {
     "eslint": "^9.18.0",
-    "typescript-eslint": "^8.20.0"
+    "eslint-plugin-vue": "^10.13.0",
+    "typescript-eslint": "^8.20.0",
+    "vue-eslint-parser": "^10.5.1"
   },
   "pnpm": {
     "onlyBuiltDependencies": [

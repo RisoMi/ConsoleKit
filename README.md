@@ -10,7 +10,7 @@
 ```bash
 pnpm install          # 前端依赖
 pnpm typecheck        # 全仓 TS 类型检查
-npx eslint packages apps   # 隔离红线（R1–R3）
+npx eslint packages apps --ext .ts,.vue   # 隔离红线（R1–R3，含 SFC 的 <script setup>）
 
 cargo check -p ck-kernel -p ck-mod-app -p ck-mod-skill -p ck-mod-command
 cargo test -p ck-kernel    # 拔模块 / 迁移幂等 / R5 / R6 守门测试
