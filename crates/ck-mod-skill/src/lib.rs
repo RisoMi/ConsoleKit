@@ -2064,7 +2064,10 @@ mod tests {
 
         let list = registry.call(&db, DomainId::Skill, "list", serde_json::json!({})).unwrap();
         assert_eq!(list["skills"].as_array().unwrap().len(), 2);
-        assert_eq!(list["sources"].as_array().unwrap().len(), 1);
+        // 来源里有常驻的「本地技能」（新建技能的落点），外加扫描自动建的那条
+        let sources = list["sources"].as_array().unwrap();
+        assert_eq!(sources.len(), 2, "sources: {sources:?}");
+        assert!(sources.iter().any(|s| s["id"] == "local"), "本地来源应常驻");
         // frontmatter 提到 name
         let names: Vec<&str> = list["skills"].as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap()).collect();
         assert!(names.contains(&"alpha") && names.contains(&"beta"));
@@ -2221,8 +2224,12 @@ mod tests {
 
         let list = registry.call(&db, DomainId::Skill, "list", serde_json::json!({})).unwrap();
         let sources = list["sources"].as_array().unwrap();
-        assert_eq!(sources.len(), 1);
-        assert_eq!(sources[0]["name"], "Claude", "agent path maps to agent name");
+        // 跳过常驻的「本地技能」，看扫描建出来的那条
+        let scanned = sources
+            .iter()
+            .find(|s| s["id"] != "local")
+            .expect("扫描来源应在列表里");
+        assert_eq!(scanned["name"], "Claude", "agent path maps to agent name");
 
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&data);
