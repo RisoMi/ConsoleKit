@@ -744,8 +744,11 @@ mod tests {
     use ck_kernel::ModuleRegistry;
 
     fn setup() -> (Arc<KernelDb>, Arc<EventBus>, ModuleRegistry, PathBuf) {
+        // 并行测试可能同毫秒：加个原子序号，避免落到同一个目录/库
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "ck-bm-test-{}-{}",
+            "ck-bm-test-{}-{}-{n}",
             std::process::id(),
             now_millis()
         ));
