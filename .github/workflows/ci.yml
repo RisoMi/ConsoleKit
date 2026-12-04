@@ -38,6 +38,9 @@ jobs:
       - name: Frontend unit tests (escStack)
         run: pnpm --filter @ck/kernel test
 
+      - name: Extension logic tests (bookmark bridge)
+        run: node extensions/bookmark-bridge/test.mjs
+
       - name: Rust clippy
         run: cargo clippy --workspace -- -D warnings
 

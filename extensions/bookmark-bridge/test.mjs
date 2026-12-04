@@ -1,0 +1,149 @@
+// 扩展逻辑测试（Node + vm + chrome stub）：不依赖浏览器，验证快照转换与操作分派。
+// 运行：node extensions/bookmark-bridge/test.mjs
+import fs from 'node:fs'
+import vm from 'node:vm'
+
+import { fileURLToPath } from 'node:url'
+import path from 'node:path'
+
+const here = path.dirname(fileURLToPath(import.meta.url))
+const code = fs.readFileSync(path.join(here, 'background.js'), 'utf8')
+
+const calls = []
+const requests = []
+let tree = {
+  id: '0',
+  title: '',
+  children: [
+    {
+      id: '1',
+      title: '书签栏',
+      children: [{ id: '10', title: 'A 站', url: 'https://a.example.com/x?a=1&b=2', dateAdded: 1700000000123 }],
+    },
+    { id: '2', title: '其他书签', children: [] },
+    { id: '3', title: '移动设备书签', children: [] },
+  ],
+}
+
+const chrome = {
+  storage: {
+    local: {
+      get: async () => ({ port: 47821, token: 'tok123', lastSync: 0, lastError: '' }),
+      set: async () => {},
+    },
+  },
+  bookmarks: {
+    getTree: async () => [tree],
+    create: async (o) => {
+      calls.push(['create', o])
+      return { id: '99', ...o }
+    },
+    update: async (id, p) => {
+      calls.push(['update', id, p])
+      return { id, ...p }
+    },
+    remove: async (id) => calls.push(['remove', id]),
+    removeTree: async (id) => calls.push(['removeTree', id]),
+    move: async (id, d) => calls.push(['move', id, d]),
+    get: async (id) => [{ id, url: 'https://x.example.com' }],
+  },
+  alarms: { create: () => {}, onAlarm: { addListener: () => {} } },
+  runtime: {
+    onInstalled: { addListener: () => {} },
+    onStartup: { addListener: () => {} },
+    onMessage: {
+      addListener: (fn) => {
+        sandbox.__onMessage = fn
+      },
+    },
+  },
+}
+
+let opsRound = 0
+const fetchStub = async (url, init = {}) => {
+  const path = url.replace(/^http:\/\/127\.0\.0\.1:\d+/, '')
+  const body = init.body ? JSON.parse(init.body) : null
+  requests.push({ path, method: init.method || 'GET', body, token: (init.headers || {})['X-CK-Token'] })
+  let payload = {}
+  if (path === '/ops') {
+    opsRound++
+    payload =
+      opsRound === 1
+        ? {
+            ops: [
+              { id: 1, kind: 'create', payload: { parentId: '1', title: '新书签', url: 'https://new.example.com' } },
+              { id: 2, kind: 'update', payload: { id: '10', title: '改名后' } },
+              { id: 3, kind: 'remove', payload: { id: '55' } },
+            ],
+          }
+        : { ops: [] }
+  } else if (path === '/ack') {
+    payload = { ok: true }
+  } else if (path === '/snapshot') {
+    payload = { ok: true, at: 1 }
+  } else if (path === '/pair') {
+    payload = { ok: true }
+  } else {
+    payload = { ok: true }
+  }
+  return { ok: true, status: 200, text: async () => JSON.stringify(payload) }
+}
+
+const sandbox = {
+  chrome,
+  fetch: fetchStub,
+  console,
+  setTimeout,
+  clearTimeout,
+  URL,
+  Date,
+  JSON,
+  Promise,
+  Number,
+  String,
+  Math,
+}
+sandbox.globalThis = sandbox
+vm.createContext(sandbox)
+vm.runInContext(code, sandbox, { filename: 'background.js' })
+
+const send = (msg) =>
+  new Promise((resolve) => {
+    const ret = sandbox.__onMessage(msg, null, resolve)
+    if (ret !== true) resolve(undefined)
+  })
+
+const r = await send({ type: 'sync' })
+const snapReq = requests.filter((x) => x.path === '/snapshot').at(-1)
+const treeOut = snapReq?.body?.tree
+
+const assertions = [
+  ['sync 返回执行条数', r && r.applied === 3],
+  ['调用了 bookmarks.create', calls.some((c) => c[0] === 'create' && c[1].parentId === '1')],
+  ['调用了 bookmarks.update', calls.some((c) => c[0] === 'update' && c[1] === '10' && c[2].title === '改名后')],
+  ['文件夹删除走 removeTree 判定', requests.filter((x) => x.path === '/ack').length === 3],
+  ['ack 三条都带上 token', requests.filter((x) => x.path === '/ack').every((x) => x.token === 'tok123')],
+  ['回推了快照', !!treeOut],
+  ['快照根节点齐全', treeOut && ['bookmark_bar', 'other', 'synced'].every((k) => treeOut.roots[k])],
+  [
+    '节点转换成 Chromium 字段',
+    treeOut &&
+      treeOut.roots.bookmark_bar.children[0].name === 'A 站' &&
+      treeOut.roots.bookmark_bar.children[0].type === 'url' &&
+      treeOut.roots.bookmark_bar.children[0].url === 'https://a.example.com/x?a=1&b=2',
+  ],
+  [
+    'dateAdded 毫秒转微秒字符串',
+    treeOut && treeOut.roots.bookmark_bar.children[0].date_added === '1700000000123000',
+  ],
+  ['文件夹节点 type=folder 且带 children', treeOut && treeOut.roots.bookmark_bar.type === 'folder' && Array.isArray(treeOut.roots.bookmark_bar.children)],
+]
+
+let failed = 0
+for (const [name, ok] of assertions) {
+  console.log(`${ok ? '✓' : '✗'} ${name}`)
+  if (!ok) failed++
+}
+console.log('\n请求序列:', requests.map((x) => `${x.method} ${x.path}`).join(' → '))
+console.log('bookmarks 调用:', calls.map((c) => c[0] + (c[1] && typeof c[1] === 'string' ? `(${c[1]})` : '')).join(' → '))
+process.exit(failed ? 1 : 0)

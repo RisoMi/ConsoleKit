@@ -473,25 +473,27 @@ function folderVisible(f: { depth: number; parentId: string | null }, path: { id
 
         <!-- 未连接且无快照：整块引导 -->
         <div v-if="!store.status?.hasSnapshot" class="onboard">
-          <div class="onboard-badge">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M6 3h9l4 4v14H6z" />
-              <path d="M15 3v4h4" />
-            </svg>
-          </div>
-          <h3>把一个扩展装进浏览器，书签就能双向同步</h3>
-          <p>
-            Chromium 现在默认加密保存书签，外部程序直接改文件会被忽略或覆盖。所以 ConsoleKit 走浏览器自己的
-            <code>chrome.bookmarks</code> 接口：扩展负责读写，这边负责浏览、整理、导出与备份。
-          </p>
-          <ol>
-            <li>打开 <code>chrome://extensions</code>（Edge 是 <code>edge://extensions</code>），开启「开发者模式」</li>
-            <li>「加载已解压的扩展」，选仓库里的 <code>extensions/bookmark-bridge</code></li>
-            <li>点扩展图标，粘贴上方状态条里的端口与配对码，点「连接并同步」</li>
-          </ol>
-          <div class="onboard-actions">
-            <button class="btn primary" type="button" @click="openGuide">查看图文步骤</button>
-            <button class="btn ghost" type="button" @click="copyPair">复制配对码</button>
+          <div class="onboard-inner">
+            <div class="onboard-badge">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M6 3h9l4 4v14H6z" />
+                <path d="M15 3v4h4" />
+              </svg>
+            </div>
+            <h3>把一个扩展装进浏览器，书签就能双向同步</h3>
+            <p>
+              Chromium 现在默认加密保存书签，外部程序直接改文件会被忽略或覆盖。所以 ConsoleKit 走浏览器自己的
+              <code>chrome.bookmarks</code> 接口：扩展负责读写，这边负责浏览、整理、导出与备份。
+            </p>
+            <ol>
+              <li>打开 <code>chrome://extensions</code>（Edge 是 <code>edge://extensions</code>），开启「开发者模式」</li>
+              <li>「加载已解压的扩展」，选仓库里的 <code>extensions/bookmark-bridge</code></li>
+              <li>点扩展图标，粘贴上方状态条里的端口与配对码，点「连接并同步」</li>
+            </ol>
+            <div class="onboard-actions">
+              <button class="btn primary" type="button" @click="openGuide">查看图文步骤</button>
+              <button class="btn ghost" type="button" @click="copyPair">复制配对码</button>
+            </div>
           </div>
         </div>
 
@@ -1074,10 +1076,17 @@ function folderVisible(f: { depth: number; parentId: string | null }, path: { id
   color: var(--ck-on-surface-3);
 }
 .onboard {
-  align-items: flex-start;
+  justify-content: center;
   text-align: left;
-  gap: 12px;
   overflow-y: auto;
+}
+.onboard-inner {
+  width: 100%;
+  max-width: 560px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
 }
 .onboard-badge {
   width: 40px;
