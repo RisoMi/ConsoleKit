@@ -318,8 +318,11 @@ async function commitRename() {
 function deleteDir(d: string) {
   const det = store.detail
   if (!det) return
-  confirmThen(`删除文件夹「${d}」？`, '只能删除空文件夹，里面的文件请先删掉。', '删除文件夹', () =>
-    void doDeleteDir(d)
+  confirmThen(
+    `删除文件夹「${d}」？`,
+    '里面的空子文件夹会一起删掉；只要还有文件就不能删（先把文件移走或删掉）。',
+    '删除文件夹',
+    () => void doDeleteDir(d)
   )
 }
 
@@ -650,7 +653,7 @@ async function leaveEditor() {
             v-if="activeDir"
             class="ft-head-reset"
             type="button"
-            title="点击回到技能根目录"
+            title="右键树空白处会新建到这里；点击回到技能根"
             @click="selectRoot()"
           >
             落点 {{ activeDir }}
@@ -660,16 +663,16 @@ async function leaveEditor() {
             <button
               class="ft-add"
               type="button"
-              :title="activeDir ? `在 ${activeDir} 下新建文件` : '新建文件'"
-              @click="createItem('file', activeDir)"
+              title="在技能根目录新建文件（想建到某层就用那行右侧的 ＋）"
+              @click="createItem('file', '')"
             >
               <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5L13 5.5v9h-9z" /></svg>
             </button>
             <button
               class="ft-add"
               type="button"
-              :title="activeDir ? `在 ${activeDir} 下新建文件夹` : '新建文件夹'"
-              @click="createItem('dir', activeDir)"
+              title="在技能根目录新建文件夹（想建到某层就用那行右侧的 ＋）"
+              @click="createItem('dir', '')"
             >
               <svg viewBox="0 0 16 16" aria-hidden="true">
                 <path d="M1.5 4.5h5l1.2 1.4h6.8v7.6h-13z" />
@@ -754,8 +757,8 @@ async function leaveEditor() {
               <button
                 class="ft-act"
                 type="button"
-                :title="`在 ${d} 下新建文件`"
-                @click.stop="createItem('file', d)"
+                :title="`在 ${d} 下新建（文件 / 文件夹 / 重命名）`"
+                @click.stop="openTreeMenu($event, d, { path: d, kind: 'dir' })"
               >
                 ＋
               </button>

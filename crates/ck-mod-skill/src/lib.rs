@@ -54,6 +54,29 @@ fn is_safe_relative(name: &str) -> bool {
     true
 }
 
+/// 系统垃圾文件：删目录时不算「内容」，也不该因为它们挡住清理
+fn is_junk_file(name: &str) -> bool {
+    matches!(name, ".DS_Store" | "Thumbs.db" | "desktop.ini")
+}
+
+/// 递归统计一个目录下的文件数（子目录只是容器，本身不计）
+fn count_files_recursive(dir: &Path) -> usize {
+    let mut n = 0usize;
+    let Ok(rd) = std::fs::read_dir(dir) else { return n };
+    for item in rd.flatten() {
+        let name = item.file_name().to_string_lossy().to_string();
+        if is_junk_file(&name) {
+            continue;
+        }
+        match item.file_type() {
+            Ok(t) if t.is_dir() => n += count_files_recursive(&item.path()),
+            Ok(_) => n += 1,
+            Err(_) => {}
+        }
+    }
+    n
+}
+
 fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
     std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
     for entry in std::fs::read_dir(from).map_err(|e| e.to_string())? {
@@ -1580,21 +1603,15 @@ impl SkillHandle {
         if !target.is_dir() {
             return Err(KernelError::Module(format!("文件夹不存在：{rel}")));
         }
-        let mut left = 0usize;
-        if let Ok(rd) = std::fs::read_dir(&target) {
-            for item in rd.flatten() {
-                let n = item.file_name().to_string_lossy().to_string();
-                if !n.starts_with('.') {
-                    left += 1;
-                }
-            }
-        }
-        if left > 0 {
+        // 递归看整棵子树：只要还有文件就拒绝（避免误删内容）；
+        // 全是空目录时连子目录一起删掉——多层嵌套的空壳原来删不掉。
+        let files = count_files_recursive(&target);
+        if files > 0 {
             return Err(KernelError::Module(format!(
-                "「{rel}」里还有 {left} 项内容，请先删除其中的文件"
+                "「{rel}」里还有 {files} 个文件，请先删除文件（空子文件夹会一起删掉）"
             )));
         }
-        std::fs::remove_dir(&target)
+        std::fs::remove_dir_all(&target)
             .map_err(|e| KernelError::Module(format!("删除文件夹失败：{e}")))?;
         Ok(serde_json::json!({ "deleted": rel }))
     }
@@ -2559,6 +2576,76 @@ mod tests {
             .call(&db, DomainId::Skill, "create", serde_json::json!({ "name": "周报/生成2" }));
         assert!(no_space.is_err(), "技能名含路径分隔符应被拒绝");
 
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// 嵌套空目录可整棵删掉；只要有任何文件就拒绝，且文件不能被误删
+    #[test]
+    fn dir_delete_handles_nested_empty_tree() {
+        let (db, bus, registry, data) = setup();
+        let (tx, rx) = mpsc::channel::<String>();
+        bus.subscribe_all(Box::new(move |t, _p| tx.send(t.to_string()).unwrap()));
+        let root = std::env::temp_dir().join(format!("ck-skill-del-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        make_skill_dir(&root, "delta", "正文 D");
+        registry
+            .call(
+                &db,
+                DomainId::Skill,
+                "scan",
+                serde_json::json!({ "roots": [root.to_string_lossy()] }),
+            )
+            .unwrap();
+        assert!(wait_topic(&rx, "task.done", 3000), "scan done");
+
+        let list = registry.call(&db, DomainId::Skill, "list", serde_json::json!({})).unwrap();
+        let dir = list["skills"][0]["dir"].as_str().unwrap().to_string();
+
+        // 三层空目录：a/b/c
+        for name in ["a", "a/b", "a/b/c"] {
+            registry
+                .call(&db, DomainId::Skill, "dir_create", serde_json::json!({ "dir": dir, "name": name }))
+                .unwrap();
+        }
+        assert!(Path::new(&dir).join("a/b/c").is_dir());
+        registry
+            .call(&db, DomainId::Skill, "dir_delete", serde_json::json!({ "dir": dir, "name": "a" }))
+            .unwrap();
+        assert!(!Path::new(&dir).join("a").exists(), "整棵空目录应被删掉");
+
+        // 有文件的目录：拒绝，且文件必须还在
+        for name in ["x", "x/y"] {
+            registry
+                .call(&db, DomainId::Skill, "dir_create", serde_json::json!({ "dir": dir, "name": name }))
+                .unwrap();
+        }
+        registry
+            .call(
+                &db,
+                DomainId::Skill,
+                "save_file",
+                serde_json::json!({ "dir": dir, "name": "x/y/keep.md", "content": "别删我" }),
+            )
+            .unwrap();
+        let err = registry.call(
+            &db,
+            DomainId::Skill,
+            "dir_delete",
+            serde_json::json!({ "dir": dir, "name": "x" }),
+        );
+        assert!(err.is_err(), "含文件的目录应拒绝删除");
+        assert!(Path::new(&dir).join("x/y/keep.md").is_file(), "拒绝时不能动文件");
+
+        // 只删掉文件后，整棵又能删
+        registry
+            .call(&db, DomainId::Skill, "file_delete", serde_json::json!({ "dir": dir, "name": "x/y/keep.md" }))
+            .unwrap();
+        registry
+            .call(&db, DomainId::Skill, "dir_delete", serde_json::json!({ "dir": dir, "name": "x" }))
+            .unwrap();
+        assert!(!Path::new(&dir).join("x").exists());
+
+        let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&data);
     }
 
