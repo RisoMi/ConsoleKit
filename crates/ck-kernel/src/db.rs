@@ -12,6 +12,7 @@ const TABLE_PREFIXES: &[(&str, &str)] = &[
     ("app", "app_"),
     ("skill", "skill_"),
     ("command", "cmd_"),
+    ("bookmark", "bm_"),
     ("kernel", "kernel_"),
     ("shell", "shell_"),
 ];

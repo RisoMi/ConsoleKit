@@ -28,6 +28,8 @@ const editing = ref<{
   title: string
   url: string
   parentId: string
+  /** 编辑态下原来的父文件夹：变了才发 move */
+  origParentId?: string
 } | null>(null)
 const folderDlg = ref<{ name: string; parentId: string } | null>(null)
 const confirmDel = ref<ItemRow | null>(null)
@@ -155,6 +157,7 @@ function startEdit(item: ItemRow) {
     title: item.title,
     url: item.url,
     parentId: item.parentId,
+    origParentId: item.parentId,
   }
   escStack.push('drawer', () => {
     editing.value = null
@@ -212,6 +215,9 @@ async function saveItem() {
     }
     await store.enqueue('create', { parentId: f.parentId, title, url: f.url.trim() })
   } else {
+    if (f.parentId && f.parentId !== f.origParentId) {
+      await store.enqueue('move', { id: f.id, parentId: f.parentId })
+    }
     const patch: Record<string, unknown> = { id: f.id, title }
     if (f.url.trim()) patch.url = f.url.trim()
     await store.enqueue('update', patch)
@@ -996,11 +1002,11 @@ function folderVisible(f: { depth: number; parentId: string | null }, path: { id
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  opacity: 0;
+  opacity: 0.5;
   transition: opacity 0.15s var(--ck-ease);
 }
 .bm-card:hover .folder-tag {
-  opacity: 0.75;
+  opacity: 0.9;
 }
 .acts {
   position: absolute;
