@@ -12,6 +12,19 @@ Chromium 现在默认开启书签加密存储（`kEncryptBookmarks`，阶段 `wr
 
 所以外部程序直接改 `Bookmarks` 文件会被静默丢弃。只有扩展调 `chrome.bookmarks` API，浏览器才会把改动当成"本地修改"正常保存并同步。
 
+## 支持哪些浏览器
+
+| 浏览器 | 支持 | 说明 |
+|---|---|---|
+| Chrome | ✅ | 加载同目录即可 |
+| Edge | ✅ | 微软文档确认 MV3 `bookmarks` API 受支持，`edge://extensions` 加载同一份 |
+| Brave / Vivaldi / Opera | ✅ | 同属 Chromium，`chrome.*` 命名空间一致 |
+| Firefox | ❌ | 用 `browser.bookmarks`，`BookmarkTreeNode.type` 等语义不同，需单独适配 |
+| Safari | ❌ | 不提供 bookmarks 扩展 API |
+
+**一次只连一个浏览器**：ConsoleKit 的桥是单实例单快照，两个扩展同时连会互相覆盖快照、抢操作队列。
+第一个连上的浏览器会被绑定，其他浏览器会收到 `409`；要换浏览器先在 ConsoleKit 状态条点「断开」。
+
 ## 安装
 
 1. 打开 `chrome://extensions`（Edge 是 `edge://extensions`），打开右上角「开发者模式」；

@@ -28,8 +28,14 @@ let tree = {
 const chrome = {
   storage: {
     local: {
-      get: async () => ({ port: 47821, token: 'tok123', lastSync: 0, lastError: '' }),
-      set: async () => {},
+      _s: { port: 47821, token: 'tok123', lastSync: 0, lastError: '' },
+      async get(defaults) {
+        // 模拟 chrome.storage.local.get：默认值 + 已写入值
+        return { ...defaults, ...this._s }
+      },
+      async set(patch) {
+        Object.assign(this._s, patch)
+      },
     },
   },
   bookmarks: {
@@ -63,7 +69,15 @@ let opsRound = 0
 const fetchStub = async (url, init = {}) => {
   const path = url.replace(/^http:\/\/127\.0\.0\.1:\d+/, '')
   const body = init.body ? JSON.parse(init.body) : null
-  requests.push({ path, method: init.method || 'GET', body, token: (init.headers || {})['X-CK-Token'] })
+  const headers = init.headers || {}
+  requests.push({
+    path,
+    method: init.method || 'GET',
+    body,
+    token: headers['X-CK-Token'],
+    clientId: headers['X-CK-Client-Id'],
+    clientName: headers['X-CK-Client-Name'],
+  })
   let payload = {}
   if (path === '/ops') {
     opsRound++
@@ -102,6 +116,8 @@ const sandbox = {
   Number,
   String,
   Math,
+  navigator: { userAgent: 'Mozilla/5.0 Chrome/131.0 Safari/537.36' },
+  crypto: { randomUUID: () => 'cid-test-1' },
 }
 sandbox.globalThis = sandbox
 vm.createContext(sandbox)
@@ -123,6 +139,10 @@ const assertions = [
   ['调用了 bookmarks.update', calls.some((c) => c[0] === 'update' && c[1] === '10' && c[2].title === '改名后')],
   ['文件夹删除走 removeTree 判定', requests.filter((x) => x.path === '/ack').length === 3],
   ['ack 三条都带上 token', requests.filter((x) => x.path === '/ack').every((x) => x.token === 'tok123')],
+  [
+    '每个请求都带浏览器身份（用于拒绝第二个浏览器）',
+    requests.every((x) => x.clientId && x.clientName === 'Chrome'),
+  ],
   ['回推了快照', !!treeOut],
   ['快照根节点齐全', treeOut && ['bookmark_bar', 'other', 'synced'].every((k) => treeOut.roots[k])],
   [

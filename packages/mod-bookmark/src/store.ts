@@ -24,6 +24,9 @@ export interface BridgeStatus {
   pendingOps: number
   lastSeenAt: number
   connected: boolean
+  /** 当前绑定的浏览器（Edge / Chrome …）：一次只允许一个，避免两个扩展互相覆盖 */
+  boundClientName: string
+  boundClientId: string
 }
 
 export interface GhConfig {
@@ -191,6 +194,16 @@ export const useBookmarkStore = defineStore('bookmark', {
 
     async saveGh(patch: Partial<GhConfig> & { token?: string }) {
       this.gh = await ipc<GhConfig>('bookmark', 'settings_set', patch)
+    },
+
+    /** 断开当前浏览器绑定，换另一个浏览器用 */
+    async unbindClient() {
+      await ipc('bookmark', 'unbind_client')
+      if (this.status) {
+        this.status.boundClientName = ''
+        this.status.boundClientId = ''
+        this.status.connected = false
+      }
     },
 
     async resetPair() {

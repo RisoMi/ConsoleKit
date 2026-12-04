@@ -328,6 +328,16 @@ async function copyPair() {
   }
 }
 
+async function unbind() {
+  await store.unbindClient()
+  toasts.value?.pushToast({
+    tone: 'info',
+    title: '已断开浏览器绑定',
+    subtitle: '在另一个浏览器的扩展弹窗里点「连接并同步」即可切换',
+  })
+  await store.load()
+}
+
 async function resetPair() {
   await store.resetPair()
   toasts.value?.pushToast({
@@ -391,6 +401,10 @@ function folderVisible(f: { depth: number; parentId: string | null }, path: { id
       <div class="bridge-main">
         <template v-if="connected">
           <b>浏览器扩展已连接</b>
+          <template v-if="store.status?.boundClientName">
+            <span class="sep">·</span>
+            <span class="browser">{{ store.status.boundClientName }}</span>
+          </template>
           <span class="sep">·</span>
           <span>端口 {{ port }}</span>
           <span class="sep">·</span>
@@ -411,6 +425,15 @@ function folderVisible(f: { depth: number; parentId: string | null }, path: { id
       <code class="token" :title="pairToken" @click="copyPair">{{ pairToken || '——' }}</code>
       <button class="mini" type="button" @click="copyPair">复制配对码</button>
       <button v-if="connected" class="mini" type="button" title="重新生成配对码" @click="resetPair">换一个</button>
+      <button
+        v-if="store.status?.boundClientId"
+        class="mini"
+        type="button"
+        title="断开当前浏览器，换另一个 Chromium 浏览器连接"
+        @click="unbind"
+      >
+        断开
+      </button>
       <button class="mini primary" type="button" @click="openGuide">连接步骤</button>
     </div>
 
@@ -741,6 +764,10 @@ function folderVisible(f: { depth: number; parentId: string | null }, path: { id
 }
 .sep {
   color: var(--ck-on-surface-3);
+}
+.browser {
+  font-weight: 600;
+  color: var(--ck-accent);
 }
 .pill {
   padding: 1px 7px;

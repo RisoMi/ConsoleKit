@@ -113,6 +113,27 @@ impl BookmarkHandle {
         })
     }
 
+    /// 浏览器身份绑定：同一时间只允许一个浏览器连（两个扩展会互相覆盖快照、抢操作队列）
+    fn bind_client(&self, id: &str, name: &str) -> bool {
+        if id.is_empty() {
+            return true;
+        }
+        match self.setting_get("boundClientId") {
+            Some(bound) if !bound.is_empty() => bound == id,
+            _ => {
+                let _ = self.setting_set("boundClientId", id);
+                let _ = self.setting_set("boundClientName", name);
+                true
+            }
+        }
+    }
+
+    fn unbind_client(&self) -> Result<serde_json::Value, KernelError> {
+        self.setting_set("boundClientId", "")?;
+        self.setting_set("boundClientName", "")?;
+        Ok(serde_json::json!({ "ok": true }))
+    }
+
     /// 配对码：扩展在弹窗里粘贴它，之后每个请求带 `X-CK-Token`
     fn pair_token(&self) -> String {
         if let Some(t) = self.setting_get("pairToken") {
@@ -265,6 +286,8 @@ impl BookmarkHandle {
             "pendingOps": pending,
             "lastSeenAt": last_seen,
             "connected": last_seen > 0 && now_millis() - last_seen < 120_000,
+            "boundClientName": self.setting_get("boundClientName").unwrap_or_default(),
+            "boundClientId": self.setting_get("boundClientId").unwrap_or_default(),
         }))
     }
 
@@ -528,6 +551,24 @@ fn handle_http(handle: &BookmarkHandle, mut req: tiny_http::Request) {
         return;
     }
 
+    // 浏览器身份：第一个连上的占位，别的浏览器一律拒绝（否则两边会互相覆盖快照、抢队列）
+    let client_id = header_value(&req, "x-ck-client-id").unwrap_or_default();
+    let client_name = header_value(&req, "x-ck-client-name").unwrap_or_default();
+    if !handle.bind_client(&client_id, &client_name) {
+        let bound = handle
+            .setting_get("boundClientName")
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "另一个浏览器".into());
+        let _ = req.respond(json_resp(
+            409,
+            serde_json::json!({
+                "ok": false,
+                "error": format!("已连接到 {bound}；要换浏览器请先在 ConsoleKit 里断开连接"),
+            }),
+        ));
+        return;
+    }
+
     let body = if method == "POST" {
         read_body(&mut req)
     } else {
@@ -718,6 +759,10 @@ impl DomainModule for BookmarkModule {
                     Ok(h.github_config())
                 }
             }),
+            wrap("unbind_client", {
+                let h = self.handle.clone();
+                move |_| h.unbind_client()
+            }),
             wrap("reset_pair", {
                 let h = self.handle.clone();
                 move |_| Ok(serde_json::json!({ "pairToken": h.reset_pair_token() }))
@@ -906,6 +951,31 @@ mod tests {
         assert_eq!(cfg2["repo"], "me/backup");
         assert_eq!(cfg2["hasToken"], true);
         assert!(cfg2.get("token").is_none(), "接口不回传 token 本体");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn client_binding_rejects_second_browser() {
+        let (db, _bus, _registry, dir) = setup();
+        let h = BookmarkHandle {
+            db: db.clone(),
+            bus: Arc::new(EventBus::new()),
+            data_dir: Arc::from(dir.as_path()),
+            port: Arc::new(AtomicU16::new(0)),
+        };
+        assert!(h.bind_client("chrome-1", "Chrome"), "第一个客户端可绑定");
+        assert!(h.bind_client("chrome-1", "Chrome"), "同一客户端再来一次仍放行");
+        assert!(!h.bind_client("edge-2", "Edge"), "第二个浏览器应被拒绝");
+        assert_eq!(h.setting_get("boundClientName").unwrap(), "Chrome");
+
+        h.unbind_client().unwrap();
+        assert!(h.bind_client("edge-2", "Edge"), "解绑后可以换浏览器");
+        assert_eq!(h.setting_get("boundClientName").unwrap(), "Edge");
+
+        // 老扩展不带身份时不应被拒（向后兼容）
+        h.unbind_client().unwrap();
+        assert!(h.bind_client("", ""));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

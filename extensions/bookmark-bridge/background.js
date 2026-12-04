@@ -16,6 +16,28 @@ async function cfg() {
   return chrome.storage.local.get(DEFAULTS)
 }
 
+/**
+ * 浏览器身份：ConsoleKit 一次只绑一个浏览器（两个扩展同时连会互相覆盖快照、抢操作队列）。
+ * clientId 首次生成后存下来；名字只用于提示。
+ */
+async function clientInfo() {
+  const c = await chrome.storage.local.get({ clientId: '', clientName: '' })
+  if (c.clientId) return c
+  const ua = navigator.userAgent
+  const name = /Edg\//.test(ua)
+    ? 'Edge'
+    : /Brave/.test(ua)
+      ? 'Brave'
+      : /Vivaldi/.test(ua)
+        ? 'Vivaldi'
+        : /OPR\//.test(ua)
+          ? 'Opera'
+          : 'Chrome'
+  const id = crypto.randomUUID ? crypto.randomUUID() : `c-${Date.now()}-${Math.random()}`
+  await chrome.storage.local.set({ clientId: id, clientName: name })
+  return { clientId: id, clientName: name }
+}
+
 function baseUrl(c) {
   return `http://127.0.0.1:${c.port}`
 }
@@ -23,11 +45,14 @@ function baseUrl(c) {
 async function api(path, init = {}) {
   const c = await cfg()
   if (!c.token) throw new Error('还没填配对码')
+  const who = await clientInfo()
   const res = await fetch(baseUrl(c) + path, {
     ...init,
     headers: {
       'Content-Type': 'application/json',
       'X-CK-Token': c.token,
+      'X-CK-Client-Id': who.clientId,
+      'X-CK-Client-Name': who.clientName,
       ...(init.headers || {}),
     },
   })
