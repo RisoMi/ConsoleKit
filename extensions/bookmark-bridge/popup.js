@@ -1,8 +1,24 @@
 /** 弹窗：保存端口/配对码 → 验证 /pair → 触发一次同步 */
 const $ = (id) => document.getElementById(id)
+const ext = globalThis.browser ?? globalThis.chrome
+
+/**
+ * Firefox 的 MV3 把 host permissions 当可选权限，用户可能拒绝过。
+ * 这里在用户点按钮（有手势）时补一次授权；Chrome 里通常直接 contains=true。
+ */
+async function ensureHostPermission() {
+  if (!ext.permissions || !ext.permissions.request) return true
+  const origins = ['http://127.0.0.1/*']
+  try {
+    if (await ext.permissions.contains({ origins })) return true
+    return !!(await ext.permissions.request({ origins }))
+  } catch {
+    return true // 浏览器不支持该流程时交给 fetch 自己报错
+  }
+}
 
 async function load() {
-  const c = await chrome.storage.local.get({ port: 47821, token: '', lastSync: 0, lastError: '' })
+  const c = await ext.storage.local.get({ port: 47821, token: '', lastSync: 0, lastError: '' })
   $('port').value = c.port
   $('token').value = c.token
   $('last').textContent = c.lastSync ? new Date(c.lastSync).toLocaleString() : '从未'
@@ -38,14 +54,18 @@ async function save() {
     setStatus('配对码不能为空（在 ConsoleKit 书签页复制）', true)
     return
   }
-  await chrome.storage.local.set({ port, token, lastError: '' })
+  await ext.storage.local.set({ port, token, lastError: '' })
 }
 
 $('pair').addEventListener('click', async () => {
   $('pair').disabled = true
   try {
+    if (!(await ensureHostPermission())) {
+      setStatus('需要「访问本机 127.0.0.1」权限才能连 ConsoleKit', true)
+      return
+    }
     await save()
-    const r = await chrome.runtime.sendMessage({ type: 'pair' })
+    const r = await ext.runtime.sendMessage({ type: 'pair' })
     if (r && r.ok) setStatus('已连接，书签已同步给 ConsoleKit')
     else setStatus((r && r.error) || '连接失败', true)
     await load()
@@ -57,8 +77,12 @@ $('pair').addEventListener('click', async () => {
 $('sync').addEventListener('click', async () => {
   $('sync').disabled = true
   try {
+    if (!(await ensureHostPermission())) {
+      setStatus('需要「访问本机 127.0.0.1」权限才能连 ConsoleKit', true)
+      return
+    }
     await save()
-    const r = await chrome.runtime.sendMessage({ type: 'sync' })
+    const r = await ext.runtime.sendMessage({ type: 'sync' })
     if (r && r.error) setStatus(r.error, true)
     else setStatus(`同步完成${r && r.applied ? `，执行了 ${r.applied} 条改动` : ''}`)
     await load()

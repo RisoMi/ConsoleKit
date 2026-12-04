@@ -3,17 +3,40 @@
  *
  * 职责：
  * 1. 把浏览器书签全树推给 ConsoleKit（`POST /snapshot`）；
- * 2. 拉取 ConsoleKit 排的操作队列（`GET /ops`），用 chrome.bookmarks API 执行，逐个 ack；
+ * 2. 拉取 ConsoleKit 排的操作队列（`GET /ops`），用书签 API 执行，逐个 ack；
  * 3. 执行完立刻回推快照，保证 UI 看到的是浏览器真实状态。
  *
  * 为什么走扩展：Chromium 书签默认加密存储（kEncryptBookmarks），外部改文件会被忽略/覆盖；
- * chrome.bookmarks 的改动由浏览器自己打标记，云同步不会回滚。
+ * 书签 API 的改动由浏览器自己打标记，云同步不会回滚。
  */
+
+/**
+ * 跨浏览器：Firefox 的 chrome.* 是回调式，browser.* 才是 Promise；
+ * Chrome 没有 browser 全局。统一取 browser ?? chrome。
+ */
+const ext = globalThis.browser ?? globalThis.chrome
 
 const DEFAULTS = { port: 47821, token: '', lastSync: 0, lastError: '' }
 
+/**
+ * 根文件夹 → 我们的键名。
+ * Chrome：children 是 [书签栏, 其他书签, 移动设备书签]，id 为 "1"/"2"/"3"，按索引映射；
+ * Firefox：children 是 [书签菜单, 书签工具栏, 其他书签, 移动设备书签]，id 为
+ * menu________ / toolbar_____ / unfiled_____ / mobile______，按 id 前缀映射（多出「书签菜单」）。
+ */
+const CHROME_ROOT_KEYS = ['bookmark_bar', 'other', 'synced']
+
+function rootKeyOf(node, index) {
+  const id = String((node && node.id) || '')
+  if (id.startsWith('toolbar')) return 'bookmark_bar'
+  if (id.startsWith('menu')) return 'menu'
+  if (id.startsWith('unfiled')) return 'other'
+  if (id.startsWith('mobile')) return 'synced'
+  return CHROME_ROOT_KEYS[index] || 'other'
+}
+
 async function cfg() {
-  return chrome.storage.local.get(DEFAULTS)
+  return ext.storage.local.get(DEFAULTS)
 }
 
 /**
@@ -21,20 +44,22 @@ async function cfg() {
  * clientId 首次生成后存下来；名字只用于提示。
  */
 async function clientInfo() {
-  const c = await chrome.storage.local.get({ clientId: '', clientName: '' })
+  const c = await ext.storage.local.get({ clientId: '', clientName: '' })
   if (c.clientId) return c
   const ua = navigator.userAgent
-  const name = /Edg\//.test(ua)
-    ? 'Edge'
-    : /Brave/.test(ua)
-      ? 'Brave'
-      : /Vivaldi/.test(ua)
-        ? 'Vivaldi'
-        : /OPR\//.test(ua)
-          ? 'Opera'
-          : 'Chrome'
+  const name = /Firefox\//.test(ua)
+    ? 'Firefox'
+    : /Edg\//.test(ua)
+      ? 'Edge'
+      : /Brave/.test(ua)
+        ? 'Brave'
+        : /Vivaldi/.test(ua)
+          ? 'Vivaldi'
+          : /OPR\//.test(ua)
+            ? 'Opera'
+            : 'Chrome'
   const id = crypto.randomUUID ? crypto.randomUUID() : `c-${Date.now()}-${Math.random()}`
-  await chrome.storage.local.set({ clientId: id, clientName: name })
+  await ext.storage.local.set({ clientId: id, clientName: name })
   return { clientId: id, clientName: name }
 }
 
@@ -67,26 +92,32 @@ async function api(path, init = {}) {
   return body
 }
 
-/** chrome.bookmarks 的节点 → Chromium Bookmarks 文件格式（Rust 侧按 name/type/date_added 读） */
+/**
+ * BookmarkTreeNode → 内部结构（Rust 侧按 name/type/date_added 读）。
+ * Firefox 会带 type: bookmark / folder / separator；分隔线直接丢掉。
+ */
 function toChromium(node) {
-  const out = { id: String(node.id), name: node.title || '', type: node.url ? 'url' : 'folder' }
+  if (node && node.type === 'separator') return null
+  const isUrl = typeof node.url === 'string' && node.url.length > 0
+  const out = { id: String(node.id), name: node.title || '', type: isUrl ? 'url' : 'folder' }
   if (node.url) out.url = node.url
   if (typeof node.dateAdded === 'number') out.date_added = String(Math.round(node.dateAdded * 1000))
   if (typeof node.dateGroupModified === 'number') {
     out.date_modified = String(Math.round(node.dateGroupModified * 1000))
   }
-  if (Array.isArray(node.children)) out.children = node.children.map(toChromium)
+  if (Array.isArray(node.children)) {
+    out.children = node.children.map(toChromium).filter(Boolean)
+  }
   return out
 }
 
 async function pushSnapshot() {
-  // getTree 返回单元素数组，children 顺序固定为 [书签栏, 其他书签, 移动设备书签]
-  const [root] = await chrome.bookmarks.getTree()
-  const [bar, other, synced] = root.children || []
+  const [root] = await ext.bookmarks.getTree()
   const tree = { roots: {} }
-  if (bar) tree.roots.bookmark_bar = toChromium(bar)
-  if (other) tree.roots.other = toChromium(other)
-  if (synced) tree.roots.synced = toChromium(synced)
+  for (const [i, child] of (root.children || []).entries()) {
+    const mapped = toChromium(child)
+    if (mapped) tree.roots[rootKeyOf(child, i)] = mapped
+  }
   await api('/snapshot', { method: 'POST', body: JSON.stringify({ tree }) })
 }
 
@@ -95,7 +126,7 @@ async function runOp(op) {
   const p = op.payload || {}
   switch (op.kind) {
     case 'create': {
-      const created = await chrome.bookmarks.create({
+      const created = await ext.bookmarks.create({
         parentId: String(p.parentId),
         title: p.title || '新建书签',
         ...(p.url ? { url: p.url } : {}),
@@ -106,20 +137,20 @@ async function runOp(op) {
       const patch = {}
       if (typeof p.title === 'string') patch.title = p.title
       if (typeof p.url === 'string') patch.url = p.url
-      const updated = await chrome.bookmarks.update(String(p.id), patch)
+      const updated = await ext.bookmarks.update(String(p.id), patch)
       return { updatedId: String(updated.id) }
     }
     case 'remove': {
       const id = String(p.id)
-      const [node] = await chrome.bookmarks.get(id)
-      if (node && node.url) await chrome.bookmarks.remove(id)
-      else await chrome.bookmarks.removeTree(id)
+      const [node] = await ext.bookmarks.get(id)
+      if (node && node.url) await ext.bookmarks.remove(id)
+      else await ext.bookmarks.removeTree(id)
       return {}
     }
     case 'move': {
       const dest = { parentId: String(p.parentId) }
       if (typeof p.index === 'number') dest.index = p.index
-      await chrome.bookmarks.move(String(p.id), dest)
+      await ext.bookmarks.move(String(p.id), dest)
       return {}
     }
     default:
@@ -150,29 +181,29 @@ async function syncOnce() {
       // 没有操作时也推一次：让 ConsoleKit 能判断「已连接 + 数据新鲜」
       await pushSnapshot()
     }
-    await chrome.storage.local.set({ lastSync: Date.now(), lastError: '' })
+    await ext.storage.local.set({ lastSync: Date.now(), lastError: '' })
     return { applied: ops.length }
   } catch (e) {
-    await chrome.storage.local.set({ lastError: String((e && e.message) || e) })
+    await ext.storage.local.set({ lastError: String((e && e.message) || e) })
     return { error: String((e && e.message) || e) }
   } finally {
     running = false
   }
 }
 
-chrome.runtime.onInstalled.addListener(() => {
-  chrome.alarms.create('ck-tick', { periodInMinutes: 1 })
+ext.runtime.onInstalled.addListener(() => {
+  ext.alarms.create('ck-tick', { periodInMinutes: 1 })
 })
 
-chrome.runtime.onStartup.addListener(() => {
-  chrome.alarms.create('ck-tick', { periodInMinutes: 1 })
+ext.runtime.onStartup.addListener(() => {
+  ext.alarms.create('ck-tick', { periodInMinutes: 1 })
 })
 
-chrome.alarms.onAlarm.addListener((alarm) => {
+ext.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === 'ck-tick') void syncOnce()
 })
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+ext.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg && msg.type === 'sync') {
     syncOnce().then(sendResponse)
     return true
@@ -182,11 +213,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       try {
         await api('/pair', { method: 'POST', body: '{}' })
         await pushSnapshot()
-        await chrome.storage.local.set({ lastError: '', lastSync: Date.now() })
+        await ext.storage.local.set({ lastError: '', lastSync: Date.now() })
         sendResponse({ ok: true })
       } catch (e) {
         const error = String((e && e.message) || e)
-        await chrome.storage.local.set({ lastError: error })
+        await ext.storage.local.set({ lastError: error })
         sendResponse({ ok: false, error })
       }
     })()

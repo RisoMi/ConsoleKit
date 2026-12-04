@@ -1,10 +1,20 @@
 {
   "manifest_version": 3,
   "name": "ConsoleKit 书签桥",
-  "version": "1.0.0",
-  "description": "让 ConsoleKit 通过 chrome.bookmarks API 读写浏览器书签（改动会被同步引擎正确识别）",
+  "version": "1.1.0",
+  "description": "让 ConsoleKit 通过浏览器书签 API 读写收藏夹（Chrome / Edge / Brave / Firefox 通用）",
+  "minimum_chrome_version": "121",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "bookmark-bridge@consolekit.local",
+      "strict_min_version": "121.0"
+    }
+  },
   "permissions": ["bookmarks", "storage", "alarms"],
   "host_permissions": ["http://127.0.0.1/*"],
-  "background": { "service_worker": "background.js" },
+  "background": {
+    "service_worker": "background.js",
+    "scripts": ["background.js"]
+  },
   "action": { "default_title": "ConsoleKit 书签桥", "default_popup": "popup.html" }
 }

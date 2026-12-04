@@ -305,8 +305,15 @@ impl BookmarkHandle {
              <TITLE>Bookmarks</TITLE>\n<H1>Bookmarks</H1>\n<DL><p>\n",
         );
         if let Some(roots) = tree.get("roots").and_then(|v| v.as_object()) {
-            for key in ["bookmark_bar", "other", "synced"] {
+            // Chrome 三个根；Firefox 还会多一个「书签菜单」(menu)。未知根按出现顺序补在后面。
+            const KNOWN: [&str; 4] = ["bookmark_bar", "menu", "other", "synced"];
+            for key in KNOWN {
                 if let Some(node) = roots.get(key) {
+                    write_html_node(&mut out, node, 1);
+                }
+            }
+            for (key, node) in roots.iter() {
+                if !KNOWN.contains(&key.as_str()) {
                     write_html_node(&mut out, node, 1);
                 }
             }
@@ -822,6 +829,9 @@ mod tests {
                         ] }
                     ]
                 },
+                "menu": { "id": "4", "name": "书签菜单", "type": "folder", "children": [
+                    { "id": "40", "name": "Firefox 帮助", "type": "url", "url": "https://support.mozilla.org", "date_added": "13300000000000000" }
+                ] },
                 "other": { "id": "2", "name": "其他书签", "type": "folder", "children": [] },
                 "synced": { "id": "3", "name": "移动设备书签", "type": "folder", "children": [] }
             }
@@ -921,6 +931,7 @@ mod tests {
         let html = out["content"].as_str().unwrap();
         assert!(html.starts_with("<!DOCTYPE NETSCAPE-Bookmark-file-1>"));
         assert!(html.contains("<DT><H3>书签栏</H3>"), "文件夹应输出 H3");
+        assert!(html.contains("<DT><H3>书签菜单</H3>"), "Firefox 的 menu 根也要导出");
         assert!(html.contains("<A HREF=\"https://rust-lang.org\""), "书签应输出 A");
         assert!(html.contains("MDN &amp; more"), "标题要转义");
         assert!(html.contains("developer.mozilla.org?a=1&amp;b=2"), "URL 里的 & 要转义");

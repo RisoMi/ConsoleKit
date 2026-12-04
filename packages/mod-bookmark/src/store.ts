@@ -71,6 +71,29 @@ function domainOf(url: string): string {
   }
 }
 
+/**
+ * 根文件夹顺序：Chrome 是 书签栏/其他/移动设备；Firefox 多一个「书签菜单」。
+ * 未知键按出现顺序追加，避免某个浏览器的扩展根被静默丢掉。
+ */
+const ROOT_ORDER = ['bookmark_bar', 'menu', 'other', 'synced']
+
+function orderedRoots(roots: Record<string, BookmarkNode> | null): BookmarkNode[] {
+  if (!roots) return []
+  const out: BookmarkNode[] = []
+  const seen = new Set<string>()
+  for (const key of ROOT_ORDER) {
+    const n = roots[key]
+    if (n) {
+      out.push(n)
+      seen.add(key)
+    }
+  }
+  for (const [key, n] of Object.entries(roots)) {
+    if (!seen.has(key)) out.push(n)
+  }
+  return out
+}
+
 function nodeName(n: BookmarkNode): string {
   return (n.name || '').trim() || '未命名'
 }
@@ -106,10 +129,7 @@ export const useBookmarkStore = defineStore('bookmark', {
           if (child.type === 'folder') walk(child, depth + 1, node.id, path)
         }
       }
-      for (const key of ['bookmark_bar', 'other', 'synced']) {
-        const root = state.roots?.[key]
-        if (root) walk(root, 0, null, '')
-      }
+      for (const root of orderedRoots(state.roots)) walk(root, 0, null, '')
       return out
     },
 
@@ -135,10 +155,7 @@ export const useBookmarkStore = defineStore('bookmark', {
           else if (child.type === 'folder') walk(child, path)
         }
       }
-      for (const key of ['bookmark_bar', 'other', 'synced']) {
-        const root = state.roots?.[key]
-        if (root) walk(root, '')
-      }
+      for (const root of orderedRoots(state.roots)) walk(root, '')
       return out
     },
 
