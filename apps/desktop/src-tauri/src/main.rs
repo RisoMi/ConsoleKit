@@ -174,6 +174,26 @@ fn shell_pick_file(
     Ok(picked.map(|f| f.to_string()))
 }
 
+/// 用系统默认程序打开链接（书签卡片点击；只放行 http/https）
+#[tauri::command]
+fn shell_open_url(url: String) -> Result<(), String> {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err("只允许 http/https 链接".into());
+    }
+    if cfg!(target_os = "macos") {
+        std::process::Command::new("open").arg(&url).spawn().map_err(|e| e.to_string())?;
+    } else if cfg!(windows) {
+        // start 的第一个引号参数是窗口标题，必须给空串
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", &url])
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    } else {
+        std::process::Command::new("xdg-open").arg(&url).spawn().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// 保存文本到用户选定路径（书签导出用；模块拿不到 AppHandle，所以放壳层）
 #[tauri::command]
 fn shell_save_file(
@@ -369,7 +389,8 @@ fn main() {
             shell_reveal,
             shell_pick_file,
             shell_pick_dir,
-            shell_save_file
+            shell_save_file,
+            shell_open_url
         ])
         .run(tauri::generate_context!())
         .expect("error while running consolekit");

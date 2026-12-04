@@ -46,7 +46,9 @@ const greeting = computed(() => {
 const lastVisitLabel = computed(() => {
   if (!settings.lastPath || settings.lastPath === '/') return ''
   const domain = settings.lastPath.split('/')[1] ?? ''
-  const name = { app: '应用', skill: '技能', command: '命令', settings: '设置' }[domain] ?? settings.lastPath
+  const name =
+      { app: '应用', skill: '技能', command: '命令', bookmark: '书签', settings: '设置' }[domain] ??
+      settings.lastPath
   return name
 })
 

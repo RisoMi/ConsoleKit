@@ -12,7 +12,6 @@
 //!
 //! 依赖红线（R1）：只依赖 `ck-kernel`。
 
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::Arc;
@@ -22,7 +21,7 @@ use base64::Engine as _;
 use ck_kernel::{CommandEntry, DomainId, DomainModule, DomainStats, EventBus, KernelDb, KernelError};
 use tiny_http::{Header, Response, Server, StatusCode};
 
-const MIGRATIONS: &[(u32, &str)] = &[(
+const MIGRATIONS: &[(i64, &str)] = &[(
     1,
     r#"
     CREATE TABLE IF NOT EXISTS bm_snapshot (

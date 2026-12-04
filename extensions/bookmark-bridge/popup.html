@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      :root {
+        --bg: #ffffff;
+        --fg: #1b1d21;
+        --muted: #6b7280;
+        --line: #e5e7eb;
+        --accent: #4a5bd4;
+        --danger: #d14343;
+        --ok: #1f9d62;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #1c1e24;
+          --fg: #e8eaf0;
+          --muted: #9aa1ad;
+          --line: #2c3038;
+          --accent: #7c8cf8;
+        }
+      }
+      * { box-sizing: border-box; }
+      body {
+        width: 320px;
+        margin: 0;
+        padding: 14px;
+        background: var(--bg);
+        color: var(--fg);
+        font: 13px/1.5 -apple-system, "Segoe UI", system-ui, sans-serif;
+      }
+      h1 { font-size: 14px; margin: 0 0 2px; letter-spacing: 0.01em; }
+      .sub { color: var(--muted); font-size: 11px; margin-bottom: 12px; }
+      label { display: block; font-size: 11px; color: var(--muted); margin: 10px 0 4px; }
+      input {
+        width: 100%;
+        height: 32px;
+        padding: 0 9px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: transparent;
+        color: var(--fg);
+        font: inherit;
+        outline: none;
+      }
+      input:focus { border-color: var(--accent); }
+      .row { display: flex; gap: 8px; margin-top: 12px; }
+      button {
+        flex: 1;
+        height: 32px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: transparent;
+        color: var(--fg);
+        font: inherit;
+        cursor: pointer;
+      }
+      button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+      button:disabled { opacity: 0.5; cursor: default; }
+      .status {
+        margin-top: 12px;
+        padding: 9px 10px;
+        border-radius: 8px;
+        background: color-mix(in srgb, var(--accent) 10%, transparent);
+        font-size: 12px;
+      }
+      .status.err { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
+      .meta { margin-top: 8px; color: var(--muted); font-size: 11px; }
+      code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    </style>
+  </head>
+  <body>
+    <h1>ConsoleKit 书签桥</h1>
+    <div class="sub">在 ConsoleKit「书签」页复制端口与配对码，填到下面</div>
+
+    <label for="port">端口</label>
+    <input id="port" inputmode="numeric" placeholder="47821" />
+
+    <label for="token">配对码</label>
+    <input id="token" placeholder="16 位十六进制" />
+
+    <div class="row">
+      <button id="pair" class="primary">连接并同步</button>
+      <button id="sync">立即同步</button>
+    </div>
+
+    <div id="status" class="status">检查中…</div>
+    <div class="meta">上次同步：<span id="last">从未</span></div>
+    <div class="meta">每 1 分钟自动同步一次；浏览器关闭后停止。</div>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

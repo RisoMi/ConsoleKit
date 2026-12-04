@@ -1,0 +1,209 @@
+/**
+ * 书签域状态切片。
+ *
+ * 数据流：浏览器扩展（chrome.bookmarks）→ 本地桥 → 这里；反向操作走操作队列，
+ * 由扩展轮询执行后用 chrome.bookmarks API 落盘（浏览器会把它当本地修改，不会被云同步回滚）。
+ */
+import { defineStore } from 'pinia'
+import { ipc } from '@ck/kernel'
+
+export interface BookmarkNode {
+  id: string
+  name: string
+  type: 'url' | 'folder' | string
+  url?: string
+  date_added?: string
+  children?: BookmarkNode[]
+}
+
+export interface BridgeStatus {
+  port: number
+  pairToken: string
+  snapshotAt: number
+  hasSnapshot: boolean
+  pendingOps: number
+  lastSeenAt: number
+  connected: boolean
+}
+
+export interface GhConfig {
+  repo: string
+  path: string
+  branch: string
+  hasToken: boolean
+}
+
+/** 树里扁平化出来的文件夹行 */
+export interface FolderRow {
+  id: string
+  name: string
+  path: string
+  depth: number
+  parentId: string | null
+  count: number
+}
+
+/** 扁平化出来的书签行 */
+export interface ItemRow {
+  id: string
+  title: string
+  url: string
+  domain: string
+  parentId: string
+  folderPath: string
+  dateAdded: number
+}
+
+export interface PendingOp {
+  id: number
+  kind: string
+  payload: Record<string, unknown>
+}
+
+function domainOf(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '')
+  } catch {
+    return url.replace(/^https?:\/\//, '').split('/')[0] || url
+  }
+}
+
+function nodeName(n: BookmarkNode): string {
+  return (n.name || '').trim() || '未命名'
+}
+
+export const useBookmarkStore = defineStore('bookmark', {
+  state: () => ({
+    roots: null as Record<string, BookmarkNode> | null,
+    snapshotAt: 0,
+    status: null as BridgeStatus | null,
+    gh: { repo: '', path: 'consolekit/bookmarks.json', branch: 'main', hasToken: false } as GhConfig,
+    ops: [] as PendingOp[],
+    loading: false,
+    error: '',
+  }),
+
+  getters: {
+    /** 文件夹树（含三个永久根，depth 0 起） */
+    folders(state): FolderRow[] {
+      const out: FolderRow[] = []
+      const walk = (node: BookmarkNode, depth: number, parentId: string | null, prefix: string) => {
+        if (node.type !== 'folder') return
+        const name = nodeName(node)
+        const path = prefix ? `${prefix}/${name}` : name
+        out.push({
+          id: node.id,
+          name,
+          path,
+          depth,
+          parentId,
+          count: countUrls(node),
+        })
+        for (const child of node.children ?? []) {
+          if (child.type === 'folder') walk(child, depth + 1, node.id, path)
+        }
+      }
+      for (const key of ['bookmark_bar', 'other', 'synced']) {
+        const root = state.roots?.[key]
+        if (root) walk(root, 0, null, '')
+      }
+      return out
+    },
+
+    /** 全部书签（扁平） */
+    items(state): ItemRow[] {
+      const out: ItemRow[] = []
+      const pushUrl = (node: BookmarkNode, parentId: string, folderPath: string) => {
+        if (!node.url) return
+        out.push({
+          id: node.id,
+          title: nodeName(node),
+          url: node.url,
+          domain: domainOf(node.url),
+          parentId,
+          folderPath,
+          dateAdded: Number(node.date_added ?? 0) / 1000,
+        })
+      }
+      const walk = (node: BookmarkNode, folderPath: string) => {
+        const path = folderPath ? `${folderPath}/${nodeName(node)}` : nodeName(node)
+        for (const child of node.children ?? []) {
+          if (child.type === 'url') pushUrl(child, node.id, path)
+          else if (child.type === 'folder') walk(child, path)
+        }
+      }
+      for (const key of ['bookmark_bar', 'other', 'synced']) {
+        const root = state.roots?.[key]
+        if (root) walk(root, '')
+      }
+      return out
+    },
+
+    itemCount(): number {
+      return this.items.length
+    },
+  },
+
+  actions: {
+    async load() {
+      this.loading = true
+      this.error = ''
+      try {
+        const [status, snap, gh, ops] = await Promise.all([
+          ipc<BridgeStatus>('bookmark', 'status'),
+          ipc<{ at: number; tree: { roots?: Record<string, BookmarkNode> } | null }>('bookmark', 'snapshot'),
+          ipc<GhConfig>('bookmark', 'settings'),
+          ipc<{ ops: PendingOp[] }>('bookmark', 'op_list'),
+        ])
+        this.status = status
+        this.snapshotAt = snap.at
+        this.roots = snap.tree?.roots ?? null
+        this.gh = gh
+        this.ops = ops.ops ?? []
+      } catch (e) {
+        this.error = String(e)
+      } finally {
+        this.loading = false
+      }
+    },
+
+    /** 排队一条浏览器操作；扩展会在下一次轮询里执行 */
+    async enqueue(kind: 'create' | 'update' | 'remove' | 'move', payload: Record<string, unknown>) {
+      await ipc('bookmark', 'op_enqueue', { kind, payload })
+      this.ops = (await ipc<{ ops: PendingOp[] }>('bookmark', 'op_list')).ops ?? []
+      if (this.status) this.status.pendingOps = this.ops.length
+    },
+
+    async exportHtml() {
+      return await ipc<{ content: string; suggestedName: string }>('bookmark', 'export_html')
+    },
+
+    async exportJson() {
+      return await ipc<{ content: string; suggestedName: string }>('bookmark', 'export_json')
+    },
+
+    async backupGithub() {
+      return await ipc<{ target: string; branch: string; url?: string; sha?: string }>(
+        'bookmark',
+        'backup_github'
+      )
+    },
+
+    async saveGh(patch: Partial<GhConfig> & { token?: string }) {
+      this.gh = await ipc<GhConfig>('bookmark', 'settings_set', patch)
+    },
+
+    async resetPair() {
+      const r = await ipc<{ pairToken: string }>('bookmark', 'reset_pair')
+      if (this.status) this.status.pairToken = r.pairToken
+      return r.pairToken
+    },
+  },
+})
+
+function countUrls(node: BookmarkNode): number {
+  if (node.type === 'url') return 1
+  let n = 0
+  for (const child of node.children ?? []) n += countUrls(child)
+  return n
+}

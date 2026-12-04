@@ -40,6 +40,26 @@ export function shellPickFile(title: string, ext: string): Promise<string | null
   return shellCall<string | null>('shell_pick_file', { title, ext })
 }
 
+/** 保存文本到用户选定路径（书签导出用） */
+export function shellSaveFile(
+  title: string,
+  ext: string,
+  content: string,
+  defaultName: string
+): Promise<string | null> {
+  return shellCall<string | null>('shell_save_file', {
+    title,
+    ext,
+    content,
+    defaultName,
+  })
+}
+
+/** 用系统默认浏览器打开 http(s) 链接 */
+export function openUrl(url: string): Promise<void> {
+  return shellCall('shell_open_url', { url })
+}
+
 /** 目录选择器（技能来源管理 / 命令工作目录） */
 export function shellPickDir(title: string): Promise<string | null> {
   return shellCall<string | null>('shell_pick_dir', { title })

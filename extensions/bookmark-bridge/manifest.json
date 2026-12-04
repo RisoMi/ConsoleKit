@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "ConsoleKit 书签桥",
+  "version": "1.0.0",
+  "description": "让 ConsoleKit 通过 chrome.bookmarks API 读写浏览器书签（改动会被同步引擎正确识别）",
+  "permissions": ["bookmarks", "storage", "alarms"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_title": "ConsoleKit 书签桥", "default_popup": "popup.html" }
+}
