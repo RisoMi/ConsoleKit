@@ -21,6 +21,7 @@ impl FakeModule {
             DomainId::App => "app_items",
             DomainId::Skill => "skill_items",
             DomainId::Command => "cmd_items",
+            DomainId::Bookmark => "bm_items",
         };
         Self { id, table }
     }
@@ -95,6 +96,7 @@ fn boots_with_any_two_modules() {
             DomainId::App => "app_items",
             DomainId::Skill => "skill_items",
             DomainId::Command => "cmd_items",
+            DomainId::Bookmark => "bm_items",
         };
         let missing = db.with_conn(|conn| {
             conn.prepare(&format!("SELECT 1 FROM {excluded_table}"))

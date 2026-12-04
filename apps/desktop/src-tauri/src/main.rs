@@ -52,6 +52,15 @@ fn build_registry(db: Arc<KernelDb>, bus: Arc<EventBus>, data_dir: &Path) -> Mod
         db.clone(),
         bus.clone(),
     )) as Arc<dyn DomainModule>);
+    #[cfg(feature = "mod-bookmark")]
+    {
+        let bm_data = data_dir.join("bookmark");
+        registry.register(Arc::new(ck_mod_bookmark::BookmarkModule::new(
+            db.clone(),
+            bus.clone(),
+            bm_data,
+        )) as Arc<dyn DomainModule>);
+    }
 
     registry
 }
@@ -69,6 +78,7 @@ fn domain_call(
         "app" => DomainId::App,
         "skill" => DomainId::Skill,
         "command" => DomainId::Command,
+        "bookmark" => DomainId::Bookmark,
         other => return Err(format!("unknown domain: {other}")),
     };
     let registry = state.registry.read();
@@ -84,6 +94,7 @@ fn domain_stats(state: tauri::State<AppState>, domain: String) -> Result<DomainS
         "app" => DomainId::App,
         "skill" => DomainId::Skill,
         "command" => DomainId::Command,
+        "bookmark" => DomainId::Bookmark,
         other => return Err(format!("unknown domain: {other}")),
     };
     let found = registry
@@ -161,6 +172,34 @@ fn shell_pick_file(
         .add_filter(&title, &exts)
         .blocking_pick_file();
     Ok(picked.map(|f| f.to_string()))
+}
+
+/// 保存文本到用户选定路径（书签导出用；模块拿不到 AppHandle，所以放壳层）
+#[tauri::command]
+fn shell_save_file(
+    app: tauri::AppHandle,
+    title: String,
+    ext: String,
+    default_name: String,
+    content: String,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let exts: Vec<&str> = ext.split(',').map(|e| e.trim()).filter(|e| !e.is_empty()).collect();
+    let picked = app
+        .dialog()
+        .file()
+        .set_title(&title)
+        .set_file_name(&default_name)
+        .add_filter(&title, &exts)
+        .blocking_save_file();
+    match picked {
+        Some(path) => {
+            let p = path.to_string();
+            std::fs::write(&p, content).map_err(|e| e.to_string())?;
+            Ok(Some(p))
+        }
+        None => Ok(None),
+    }
 }
 
 /// 目录选择器（技能来源管理「添加目录」用）
@@ -329,7 +368,8 @@ fn main() {
             shell_info,
             shell_reveal,
             shell_pick_file,
-            shell_pick_dir
+            shell_pick_dir,
+            shell_save_file
         ])
         .run(tauri::generate_context!())
         .expect("error while running consolekit");

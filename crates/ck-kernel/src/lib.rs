@@ -18,13 +18,14 @@ pub use db::KernelDb;
 pub use error::KernelError;
 pub use events::EventBus;
 
-/// 统一域标识（brief §2：app | skill | command）
+/// 统一域标识（brief §2：app | skill | command | bookmark）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DomainId {
     App,
     Skill,
     Command,
+    Bookmark,
 }
 
 impl DomainId {
@@ -33,6 +34,7 @@ impl DomainId {
             DomainId::App => "app",
             DomainId::Skill => "skill",
             DomainId::Command => "command",
+            DomainId::Bookmark => "bookmark",
         }
     }
 }

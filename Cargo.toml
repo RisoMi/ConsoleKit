@@ -5,6 +5,7 @@ members = [
     "crates/ck-mod-app",
     "crates/ck-mod-skill",
     "crates/ck-mod-command",
+    "crates/ck-mod-bookmark",
     "apps/desktop/src-tauri",
 ]
 

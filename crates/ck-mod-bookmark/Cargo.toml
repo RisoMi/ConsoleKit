@@ -1,0 +1,15 @@
+[package]
+name = "ck-mod-bookmark"
+version = "0.1.17"
+edition = "2021"
+
+[dependencies]
+ck-kernel = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+rusqlite = { workspace = true }
+# 本地桥：127.0.0.1 上的极简 HTTP 服务，MV3 扩展来取操作 / 推快照
+tiny_http = "0.12"
+# GitHub 备份（Contents API）
+ureq = { version = "3", features = ["json"] }
+base64 = "0.22"
