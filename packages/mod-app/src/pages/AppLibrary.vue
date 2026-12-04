@@ -306,6 +306,69 @@ const comboView = computed(() => {
   return { combo, members: store.comboMembers(id) }
 })
 
+// ---------------- 组合内成员拖动排序 ----------------
+/**
+ * 组内顺序没有独立字段：成员顺序就是全局 sort_order 的相对次序。
+ * 所以拖完只把「这几个成员占的格位」按新顺序重填，其余应用的相对位置不动。
+ */
+const comboDrag = ref<{ id: number; over: number } | null>(null)
+let comboPress: { id: number; x: number; y: number } | null = null
+
+function onTileDown(e: PointerEvent, m: AppRow) {
+  if (e.button !== 0) return
+  comboPress = { id: m.id, x: e.clientX, y: e.clientY }
+  ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+}
+
+function onTileMove(e: PointerEvent) {
+  if (!comboPress) return
+  // 5px 死区：避免手抖把「双击启动」变成拖动
+  if (!comboDrag.value && Math.hypot(e.clientX - comboPress.x, e.clientY - comboPress.y) < 5) return
+  const tiles = Array.from(document.querySelectorAll<HTMLElement>('.combo-tile'))
+  let over = tiles.length
+  for (let i = 0; i < tiles.length; i++) {
+    const r = tiles[i].getBoundingClientRect()
+    if (e.clientY < r.top + r.height / 2) {
+      over = i
+      break
+    }
+  }
+  comboDrag.value = { id: comboPress.id, over }
+}
+
+function onTileUp() {
+  const press = comboPress
+  const drag = comboDrag.value
+  comboPress = null
+  comboDrag.value = null
+  const view = comboView.value
+  if (!press || !drag || !view) return
+  const from = view.members.findIndex((m) => m.id === press.id)
+  if (from < 0) return
+  let to = drag.over
+  if (to > from) to -= 1
+  if (to === from) return
+  const next = [...view.members]
+  const [moving] = next.splice(from, 1)
+  next.splice(to, 0, moving)
+  void applyComboOrder(next.map((m) => m.id))
+}
+
+async function applyComboOrder(memberIds: number[]) {
+  const all = store.items.map((i) => i.id)
+  const moving = new Set(memberIds)
+  const slots: number[] = []
+  all.forEach((id, idx) => {
+    if (moving.has(id)) slots.push(idx)
+  })
+  if (slots.length !== memberIds.length) return
+  const next = [...all]
+  slots.forEach((slot, i) => {
+    next[slot] = memberIds[i]
+  })
+  await store.setOrder(next)
+}
+
 /** 单击组合瓦片：多选态 = 整组选中（组合是一个单位）；否则打开弹窗 */
 function onComboClick(n: { combo: ComboRow; members: AppRow[] }) {
   // 长按收尾 / 拖拽收尾的那次 click 都不该再触发「打开弹窗」
@@ -1114,6 +1177,13 @@ function onAssignChange() {
             }}</span>
           </span>
           <span class="card-name">{{ n.item.name }}</span>
+          <span
+            v-if="store.selecting && store.selected.includes(n.item.id)"
+            class="check-badge"
+            aria-hidden="true"
+          >
+            <svg viewBox="0 0 16 16"><path d="M3.5 8.2 6.6 11.3 12.5 5" /></svg>
+          </span>
           <button
             v-if="!store.selecting"
             class="star"
@@ -1335,12 +1405,24 @@ function onAssignChange() {
           </div>
 
           <!-- 成员用「图标模式」呈现，与网格里保持一致（不是列表） -->
-          <div class="combo-grid">
+          <div class="combo-grid" :class="{ dragging: !!comboDrag }">
             <div
-              v-for="m in comboView.members"
+              v-for="(m, i) in comboView.members"
               :key="m.id"
               class="combo-tile"
-              :title="`${m.name}（双击启动）`"
+              :class="{
+                'drag-source': comboDrag?.id === m.id,
+                'drop-before': !!comboDrag && comboDrag.over === i,
+                'drop-after':
+                  !!comboDrag &&
+                  comboDrag.over === comboView.members.length &&
+                  i === comboView.members.length - 1,
+              }"
+              :title="`${m.name}（双击启动，按住拖动可排序）`"
+              @pointerdown="onTileDown($event, m)"
+              @pointermove="onTileMove"
+              @pointerup="onTileUp"
+              @pointercancel="onTileUp"
               @dblclick="launchFromCombo(m)"
             >
               <span class="combo-tile-icon">
@@ -1361,6 +1443,7 @@ function onAssignChange() {
                 type="button"
                 title="移出组合"
                 aria-label="移出组合"
+                @pointerdown.stop
                 @click.stop="removeFromCombo(m.id)"
               >
                 ×
@@ -1369,7 +1452,7 @@ function onAssignChange() {
           </div>
 
           <div class="combo-foot">
-            <span class="combo-hint">双击启动 · 悬停 × 移出组合</span>
+            <span class="combo-hint">双击启动 · 按住拖动排序 · 悬停 × 移出组合</span>
             <span class="spacer" />
             <button class="mini danger" type="button" @click="dissolveCombo">解散组合</button>
           </div>
@@ -1867,6 +1950,29 @@ function onAssignChange() {
   border-radius: var(--ck-radius-m);
   cursor: default;
 }
+.combo-grid.dragging {
+  user-select: none;
+}
+.combo-tile.drag-source {
+  opacity: 0.4;
+}
+/* 插入位置：竖线贴在目标瓦片左侧；拖到末尾时贴最后一个瓦片右侧 */
+.combo-tile.drop-before::before,
+.combo-tile.drop-after::after {
+  content: '';
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--ck-accent);
+}
+.combo-tile.drop-before::before {
+  left: -4px;
+}
+.combo-tile.drop-after::after {
+  right: -4px;
+}
 .combo-tile:hover {
   background: var(--ck-panel-sunken);
 }
@@ -1995,10 +2101,31 @@ function onAssignChange() {
   transform-origin: 50% 42%;
   will-change: transform;
 }
-/* 选中：沿用 .card 预留的透明 outline，只改颜色 —— 不占位、不引起尺寸跳动 */
+/* 选中：不要实线描边（描边像调试框），用底色 + 右上角勾选角标表达 */
 .card.checked {
-  outline-color: var(--ck-accent);
   background: var(--ck-accent-soft);
+}
+.check-badge {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 15px;
+  height: 15px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--ck-accent);
+  color: var(--ck-accent-contrast);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
+}
+.check-badge svg {
+  width: 9px;
+  height: 9px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 .card.checked .card-name {
   color: var(--ck-on-surface);
@@ -2460,7 +2587,9 @@ function onAssignChange() {
   box-shadow: var(--ck-shadow-e2), inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 .cat-card.active {
-  outline-color: var(--ck-accent);
+  transform: translateY(-2px);
+  filter: brightness(1.07) saturate(1.05);
+  box-shadow: var(--ck-shadow-e3), inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
 .cat-card.drop-hover {
   outline: 2px dashed #fff;
