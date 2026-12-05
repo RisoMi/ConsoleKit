@@ -213,18 +213,12 @@ async function runSelected() {
   await runInTerminal()
 }
 
-/** 应用内终端运行并跳转（默认路径）
- *  ⚠ 默认走**管道模式**（pty=false）：ConPTY 在部分机器上起不来 shell
- *  （退出码 0xC0000142），那种情况下既没输出也等不到结束事件。
- *  需要交互的再用「交互终端」按钮显式开 PTY。 */
+/** 应用内终端运行并跳转
+ *
+ *  统一走 PTY：既能看输出，也能输入（`npm init` / `az login` 这类命令在管道模式下会
+ *  直接卡死）。ConPTY 在少数机器上起不来（0xC0000142 / openpty 失败），后端会自动
+ *  用同一个 runId 改用管道重跑并写一行提示，所以这里不需要用户再手动切换模式。 */
 async function runInTerminal() {
-  if (!selected.value) return
-  const runId = await store.run(selected.value, undefined, false)
-  void router.push({ path: '/command/terminal', query: { runId: String(runId) } })
-}
-
-/** 显式开 PTY 会话（可交互；机器不支持时后端会回一行提示） */
-async function runInPty() {
   if (!selected.value) return
   const runId = await store.run(selected.value, undefined, true)
   void router.push({ path: '/command/terminal', query: { runId: String(runId) } })
@@ -543,16 +537,12 @@ function fmtTime(ms: number | null): string {
             <button class="btn primary wide" type="button" @click="runSelected">
               ▶ 运行
             </button>
-            <button class="btn ghost" type="button" @click="runInPty" title="交互式终端（PTY 会话）">
-              交互终端
-            </button>
             <button class="btn ghost" type="button" @click="runInSystemTerminal" title="在系统终端窗口里打开（应用外）">
               系统终端
             </button>
           </div>
           <div class="hint run-explain">
-            运行 = 管道执行，输出进「运行中心」与下方最近输出，不能中途输入；
-            交互终端 = PTY 会话，可在终端页直接输入；
+            运行 = 在应用内终端页执行（伪终端，能中途输入），ConPTY 不可用时自动退到管道；
             系统终端 = 交给系统终端窗口，在应用外执行。
           </div>
         </template>

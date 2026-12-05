@@ -93,7 +93,7 @@ async function stopSession() {
         />
       </div>
       <div v-else class="pipe-hint">
-        管道模式：只读输出（需要交互请回列表点「交互终端」）
+        管道模式：只读输出（批量运行走管道；单条命令的「运行」是可输入的伪终端）
       </div>
     </div>
   </div>

@@ -56,6 +56,67 @@ impl RunRegistry {
 
 // ---------------- 数据模型 ----------------
 
+/// 去掉 ANSI 控制序列与 C0 控制字符。
+///
+/// PTY 的输出是**终端字节流**，带颜色（`\x1b[1m`）、光标控制（`\x1b[?25l`）、
+/// 标题设置（OSC）以及用 `\r` 原地重绘的进度条。原样塞进「最近输出」就是一片乱码，
+/// 所以统一清洗一遍：CSI/OSC 整段丢弃，行内 `\r` 只留最后一段（进度条的最终状态）。
+fn strip_ansi(line: &str) -> String {
+    // 进度条这类靠回车符回到行首重画：只保留最后一段才有意义
+    let line = match line.rfind('\r') {
+        Some(i) => &line[i + 1..],
+        None => line,
+    };
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\x1b' {
+            i += 1;
+            if i >= chars.len() {
+                break;
+            }
+            match chars[i] {
+                // CSI：参数串 + 终止字符（0x40–0x7E）
+                '[' => {
+                    i += 1;
+                    while i < chars.len() && !('@'..='~').contains(&chars[i]) {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                // OSC：直到 BEL 或 ESC \
+                ']' => {
+                    i += 1;
+                    while i < chars.len() {
+                        if chars[i] == '\x07' {
+                            i += 1;
+                            break;
+                        }
+                        if chars[i] == '\x1b' && i + 1 < chars.len() && chars[i + 1] == '\\' {
+                            i += 2;
+                            break;
+                        }
+                        i += 1;
+                    }
+                }
+                _ => i += 1,
+            }
+            continue;
+        }
+        if c == '\t' {
+            out.push('\t');
+        } else if (c as u32) < 0x20 || c == '\x7f' {
+            // 其余控制字符丢掉（含行内残留的 \r）
+        } else {
+            out.push(c);
+        }
+        i += 1;
+    }
+    out.trim_end().to_string()
+}
+
 /// fetch_item 的返回：name / body / workdir / shell / envProfileId / terminal
 type ItemTuple = (String, String, String, String, Option<i64>, String);
 
@@ -642,7 +703,7 @@ impl CommandHandle {
                                 if line.last() == Some(&b'\r') {
                                     line.pop();
                                 }
-                                let text = String::from_utf8_lossy(&line).to_string();
+                                let text = strip_ansi(&String::from_utf8_lossy(&line));
                                 bus2.publish(
                                     "command.run.output",
                                     &serde_json::json!({ "runId": rid, "stream": "pty", "line": text }),
@@ -652,7 +713,7 @@ impl CommandHandle {
                     }
                 }
                 if !buf.is_empty() {
-                    let text = String::from_utf8_lossy(&buf).to_string();
+                    let text = strip_ansi(&String::from_utf8_lossy(&buf));
                     bus2.publish(
                         "command.run.output",
                         &serde_json::json!({ "runId": rid, "stream": "pty", "line": text }),
@@ -662,17 +723,13 @@ impl CommandHandle {
 
             let status = child.wait().map_err(|e| KernelError::Module(format!("pty wait: {e}")))?;
             let code: Option<i64> = Some(i64::from(status.exit_code()));
-            // 0xC0000142 = STATUS_DLL_INIT_FAILED：ConPTY 起不来 shell 时就是这个码，
-            // 只给一行「退出码」用户看不懂，补一句可操作的提示。
+            // 0xC0000142 = STATUS_DLL_INIT_FAILED：ConPTY 起不来 shell 时就是这个码。
+            // 返回 Err 而不是就地收尾：run() 会拿同一个 runId 改用管道重跑，
+            // 用户端只看到「已自动改用管道」，不会停在空终端上。
             if code == Some(0xC000_0142) {
-                self.bus.publish(
-                    "command.run.output",
-                    &serde_json::json!({
-                        "runId": run_id,
-                        "stream": "err",
-                        "line": "[提示] 交互式终端（ConPTY）在本机启动该 shell 失败，请改用普通运行（管道模式）。"
-                    }),
-                );
+                return Err(KernelError::Module(
+                    "ConPTY 启动 shell 失败（0xC0000142）".into(),
+                ));
             }
             self.finish_run(run_id, item_id, code);
             Ok(code)
@@ -900,6 +957,37 @@ impl CommandHandle {
                     KernelError::Module(s) => s,
                     other => other.to_string(),
                 };
+                // PTY 起不来（openpty 失败 / ConPTY 0xC0000142 / 本机 DLL 初始化失败）时
+                // 自动改用管道重跑同一个 run：用户点的是「运行」，不该因为终端后端
+                // 不支持就什么都不出。runId 不变，终端页仍然接得上。
+                if pty {
+                    handle.bus.publish(
+                        "command.run.output",
+                        &serde_json::json!({
+                            "runId": run_id,
+                            "stream": "err",
+                            "line": format!("[提示] 交互式终端在本机启动失败（{msg}），已自动改用管道模式重跑。"),
+                        }),
+                    );
+                    match handle.execute(run_id, id, &params, false) {
+                        Ok(_) => return,
+                        Err(e2) => {
+                            let m2 = match e2 {
+                                KernelError::Module(s) => s,
+                                other => other.to_string(),
+                            };
+                            handle.bus.publish(
+                                "command.run.output",
+                                &serde_json::json!({
+                                    "runId": run_id, "stream": "err",
+                                    "line": format!("[启动失败] {m2}"),
+                                }),
+                            );
+                            handle.finish_run(run_id, id, None);
+                            return;
+                        }
+                    }
+                }
                 handle.bus.publish(
                     "command.run.output",
                     &serde_json::json!({ "runId": run_id, "stream": "err", "line": format!("[启动失败] {msg}") }),

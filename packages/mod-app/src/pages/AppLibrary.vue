@@ -22,10 +22,11 @@ const query = ref('')
 
 /** A1 图标尺寸三档（参考 AppMgr 的 --icon-size 方案），localStorage 持久化 */
 type IconSize = 'sm' | 'md' | 'lg'
-const ICON_SIZES: Array<{ id: IconSize; label: string }> = [
-  { id: 'sm', label: '小' },
-  { id: 'md', label: '中' },
-  { id: 'lg', label: '大' },
+// px 值写进 label，用户能看出对应 Windows 哪一档（小 32 = 任务栏/平铺，中 48 = 中图标）
+const ICON_SIZES: Array<{ id: IconSize; label: string; px: number }> = [
+  { id: 'sm', label: '小', px: 32 },
+  { id: 'md', label: '中', px: 48 },
+  { id: 'lg', label: '大', px: 64 },
 ]
 const iconSize = ref<IconSize>((localStorage.getItem('ck.app.iconSize') as IconSize) || 'md')
 function setIconSize(v: IconSize) {
@@ -1091,7 +1092,7 @@ function onAssignChange() {
             class="seg-item"
             :class="{ active: iconSize === z.id }"
             type="button"
-            :title="`图标${z.label}`"
+            :title="`图标${z.label}（${z.px}px）`"
             @click="setIconSize(z.id)"
           >
             {{ z.label }}
@@ -1659,8 +1660,10 @@ function onAssignChange() {
   flex: 1;
 }
 .grid[data-icon-size='sm'] {
-  --icon-size: 28px;
-  --card-row: 84px;
+  /* 32 = Windows「平铺 / 任务栏」的档位；原来写 28 是凭感觉定的，非 OS 值。
+     也是源图常见的 32×32 天生 1:1 的档位，老程序在这一档最锐。 */
+  --icon-size: 32px;
+  --card-row: 92px;
 }
 .grid[data-icon-size='lg'] {
   --icon-size: 64px;
@@ -1710,12 +1713,6 @@ function onAssignChange() {
   .card.launch-fx .icon-box > .icon {
     animation: ck-fade 0.3s ease-out forwards;
   }
-}
-/* 图标是从 exe 里抽的位图：老程序最大只有 32×32，放到 48/64 会被放大。
-   交给浏览器做高质量对比度缩放，比默认双线性清晰一截。 */
-.icon-img,
-.combo-tile-img {
-  image-rendering: -webkit-optimize-contrast;
 }
 .icon-box {
   position: relative;
