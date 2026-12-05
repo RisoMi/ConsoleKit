@@ -2171,7 +2171,16 @@ mod tests {
 
         let list = registry.call(&db, DomainId::Skill, "list", serde_json::json!({})).unwrap();
 
-        let source_id = list["sources"][0]["id"].as_str().unwrap().to_string();
+        // 「本地技能」来源现在恒排第一，扫描来源要从其余来源里找
+        let source_id = list["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] != "local")
+            .expect("扫描来源应在列表里")["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
 
         // 建目标来源
 
