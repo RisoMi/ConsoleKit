@@ -355,6 +355,67 @@ function confirmThen(title: string, description: string, confirmText: string, ru
   ask.value = { title, description, confirmText, run }
 }
 
+/** JSON 文件才显示「格式化」：能解析就美化，不能就把错误位置报出来 */
+const canFormat = computed(() => fileKind.value === 'text' && /\.json$/i.test(activeFile.value))
+
+function escapeHtml(src: string): string {
+  return src
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+}
+
+/**
+ * JSON 语法着色：key / 字符串 / 数字 / true|false|null。
+ * 只做高亮，不改内容；非 JSON 文件不启用（见 canFormat）。
+ */
+const jsonHl = computed(() => {
+  const src = text.value
+  let html = ''
+  let last = 0
+  const re = /("(?:\\.|[^"\\])*")(\s*:)?|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|\b(true|false|null)\b/g
+  for (const m of src.matchAll(re)) {
+    const at = m.index ?? 0
+    html += escapeHtml(src.slice(last, at))
+    if (m[1] !== undefined) {
+      if (m[2] !== undefined) {
+        html += `<span class="hl-key">${escapeHtml(m[1])}</span>${escapeHtml(m[2])}`
+      } else {
+        html += `<span class="hl-str">${escapeHtml(m[1])}</span>`
+      }
+    } else if (m[3] !== undefined) {
+      html += `<span class="hl-num">${escapeHtml(m[3])}</span>`
+    } else {
+      html += `<span class="hl-lit">${escapeHtml(m[4])}</span>`
+    }
+    last = at + m[0].length
+  }
+  html += escapeHtml(src.slice(last))
+  // 末尾补一个换行：最后一行空行时两层高度才一致
+  return `${html}\n`
+})
+
+function syncHlScroll(e: Event) {
+  const ta = e.target as HTMLTextAreaElement
+  const pre = ta.previousElementSibling as HTMLElement | null
+  if (!pre) return
+  pre.scrollTop = ta.scrollTop
+  pre.scrollLeft = ta.scrollLeft
+}
+
+function formatJson() {
+  const raw = text.value
+  try {
+    const parsed = JSON.parse(raw)
+    text.value = `${JSON.stringify(parsed, null, 2)}\n`
+    treeError.value = ''
+    flash('已格式化 JSON')
+  } catch (e) {
+    // 不覆盖原文，只把错误抛到侧栏
+    treeError.value = `JSON 无效：${errText(e)}`
+  }
+}
+
 /** 当前文件类型：text 可编辑 / image 可预览 / binary 只能外部打开 */
 const activeMeta = computed(() => store.detail?.files.find((f) => f.name === activeFile.value) ?? null)
 const fileKind = computed(() => activeMeta.value?.kind ?? 'text')
@@ -647,6 +708,15 @@ async function leaveEditor() {
       <button class="btn" type="button" title="在资源管理器中打开当前文件所在位置" @click="openInExplorer('reveal')">
         打开目录
       </button>
+      <button
+        v-if="canFormat"
+        class="btn ghost"
+        type="button"
+        title="校验并格式化当前 JSON（解析失败会把错误写在左侧底部）"
+        @click="formatJson"
+      >
+        格式化
+      </button>
       <button class="btn" type="button" title="按 Agent 格式生成 *_meta.json" @click="metaOpen = true">
         生成 meta
       </button>
@@ -844,8 +914,19 @@ async function leaveEditor() {
       </Teleport>
 
       <div class="split" :class="{ 'preview-mode': preview }">
+        <div v-if="fileKind === 'text' && canFormat" class="edit-wrap">
+          <!-- 下层是带高亮的只读渲染，上层 textarea 文字透明、只留光标：两层字体/内距完全一致才不错位 -->
+          <pre class="edit-hl mono" aria-hidden="true"><code v-html="jsonHl"></code></pre>
+          <textarea
+            v-model="text"
+            class="edit mono"
+            spellcheck="false"
+            wrap="off"
+            @scroll="syncHlScroll"
+          />
+        </div>
         <textarea
-          v-if="fileKind === 'text'"
+          v-else-if="fileKind === 'text'"
           v-model="text"
           class="edit mono"
           spellcheck="false"
@@ -1283,6 +1364,50 @@ async function leaveEditor() {
   display: flex;
   gap: 1px;
   background: var(--ck-line);
+}
+.edit-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+/* 两层必须同字体、同内距、同行高，否则光标和高亮会错开 */
+.edit-wrap > .edit {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  color: transparent;
+  caret-color: var(--ck-on-surface);
+  background: transparent;
+  white-space: pre;
+  overflow: auto;
+  z-index: 1;
+}
+.edit-hl {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  padding: 20px 24px;
+  font-size: 13px;
+  line-height: 22px;
+  white-space: pre;
+  overflow: hidden;
+  color: var(--ck-on-surface-2);
+  background: var(--ck-panel);
+  pointer-events: none;
+  z-index: 0;
+}
+:deep(.hl-key) {
+  color: var(--ck-accent);
+}
+:deep(.hl-str) {
+  color: color-mix(in srgb, #2f9e6a 78%, var(--ck-on-surface));
+}
+:deep(.hl-num) {
+  color: color-mix(in srgb, #c77a22 82%, var(--ck-on-surface));
+}
+:deep(.hl-lit) {
+  color: color-mix(in srgb, #c2566e 80%, var(--ck-on-surface));
 }
 .edit {
   flex: 1;

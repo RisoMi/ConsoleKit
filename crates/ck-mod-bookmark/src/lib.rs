@@ -337,6 +337,94 @@ impl BookmarkHandle {
         }))
     }
 
+    // ---------------- 导入浏览器导出文件 ----------------
+    /// 解析 Netscape HTML / JSON 书签文件，按 URL 去重后逐个塞进操作队列。
+    /// 不做目录重建：全部导到 `parentId` 指定的文件夹（前端默认当前选中目录）。
+    fn import_file(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let path = str_arg(args, "path")?;
+        let parent_id = str_arg(args, "parentId")?;
+        let raw = std::fs::read_to_string(&path)
+            .map_err(|e| KernelError::Module(format!("读取文件失败：{e}")))?;
+
+        let found = if raw.trim_start().starts_with('{') {
+            parse_json_bookmarks(&raw)
+        } else {
+            parse_netscape_bookmarks(&raw)
+        };
+        if found.is_empty() {
+            return Err(KernelError::Module("文件里没解析到书签".into()));
+        }
+
+        // 现有快照里的 URL 全部归一化，用于跳过重复
+        let mut seen = std::collections::HashSet::new();
+        let snap = self.snapshot_get()?;
+        if let Some(roots) = snap["tree"].get("roots") {
+            collect_snapshot_urls(roots, &mut seen);
+        }
+
+        let total = found.len();
+        let mut added = 0usize;
+        let mut skipped = 0usize;
+        for (url, title) in found {
+            let key = normalize_url(&url);
+            if key.is_empty() || !seen.insert(key) {
+                skipped += 1;
+                continue;
+            }
+            self.op_enqueue(
+                "create",
+                &serde_json::json!({
+                    "parentId": parent_id,
+                    "title": if title.trim().is_empty() { url.clone() } else { title },
+                    "url": url,
+                }),
+            )?;
+            added += 1;
+        }
+        Ok(serde_json::json!({
+            "found": total, "added": added, "skipped": skipped,
+        }))
+    }
+
+    // ---------------- 下载扩展 ----------------
+    /// 把内置的 MV3 扩展写到用户选的目录（写 zip 要额外依赖，直接摊开成文件夹更好改）
+    fn export_extension(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
+        let dir = str_arg(args, "dir")?;
+        let target = PathBuf::from(shellexpand_home(&dir)).join("bookmark-bridge");
+        std::fs::create_dir_all(&target)
+            .map_err(|e| KernelError::Module(format!("创建目录失败：{e}")))?;
+        const FILES: [(&str, &str); 5] = [
+            (
+                "manifest.json",
+                include_str!("../../../extensions/bookmark-bridge/manifest.json"),
+            ),
+            (
+                "background.js",
+                include_str!("../../../extensions/bookmark-bridge/background.js"),
+            ),
+            (
+                "popup.html",
+                include_str!("../../../extensions/bookmark-bridge/popup.html"),
+            ),
+            (
+                "popup.js",
+                include_str!("../../../extensions/bookmark-bridge/popup.js"),
+            ),
+            (
+                "README.md",
+                include_str!("../../../extensions/bookmark-bridge/README.md"),
+            ),
+        ];
+        for (name, content) in FILES {
+            std::fs::write(target.join(name), content)
+                .map_err(|e| KernelError::Module(format!("写入 {name} 失败：{e}")))?;
+        }
+        Ok(serde_json::json!({
+            "dir": target.to_string_lossy(),
+            "files": FILES.len(),
+        }))
+    }
+
     // ---------------- GitHub 备份 ----------------
     fn github_config(&self) -> serde_json::Value {
         serde_json::json!({
@@ -488,6 +576,102 @@ fn html_escape(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+// ---------------- 书签文件解析 ----------------
+fn normalize_url(u: &str) -> String {
+    u.trim().trim_end_matches('/').to_lowercase()
+}
+
+fn collect_snapshot_urls(node: &serde_json::Value, out: &mut std::collections::HashSet<String>) {
+    if let Some(u) = node.get("url").and_then(|v| v.as_str()) {
+        out.insert(normalize_url(u));
+    }
+    if let Some(children) = node.get("children").and_then(|v| v.as_array()) {
+        for c in children {
+            collect_snapshot_urls(c, out);
+        }
+    }
+}
+
+/// Netscape 书签文件：`<DT><A HREF="..." ADD_DATE="...">标题</A>`
+fn parse_netscape_bookmarks(html: &str) -> Vec<(String, String)> {
+    let lower = html.to_lowercase();
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    while let Some(rel) = lower[cursor..].find("<a ") {
+        let start = cursor + rel;
+        let Some(rel_end) = lower[start..].find("</a>") else { break };
+        let end = start + rel_end;
+        let segment = &html[start..end];
+        let lower_seg = &lower[start..end];
+        if let Some(href_pos) = lower_seg.find("href=\"") {
+            let after = &segment[href_pos + 6..];
+            if let Some(quote) = after.find('"') {
+                let url = after[..quote].to_string();
+                let title = segment
+                    .split_once('>')
+                    .map(|(_, t)| strip_tags(t))
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                if url.starts_with("http://") || url.starts_with("https://") {
+                    out.push((url, title));
+                }
+            }
+        }
+        cursor = end + 4;
+    }
+    out
+}
+
+fn strip_tags(s: &str) -> String {
+    let mut out = String::new();
+    let mut inside = false;
+    for ch in s.chars() {
+        match ch {
+            '<' => inside = true,
+            '>' => inside = false,
+            _ if !inside => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// 浏览器导出的 JSON：`{ roots: { bookmark_bar|other|... , children: [...] } }`
+fn parse_json_bookmarks(raw: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return out;
+    };
+    fn walk(node: &serde_json::Value, out: &mut Vec<(String, String)>) {
+        if let Some(u) = node.get("url").and_then(|x| x.as_str()) {
+            let title = node
+                .get("name")
+                .or_else(|| node.get("title"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+            out.push((u.to_string(), title));
+        }
+        if let Some(children) = node.get("children").and_then(|x| x.as_array()) {
+            for c in children {
+                walk(c, out);
+            }
+        }
+    }
+    match v.get("roots") {
+        Some(roots) => {
+            if let Some(obj) = roots.as_object() {
+                for node in obj.values() {
+                    walk(node, &mut out);
+                }
+            }
+        }
+        None => walk(&v, &mut out),
+    }
+    out
 }
 
 // ---------------- 本地桥 ----------------
@@ -769,6 +953,14 @@ impl DomainModule for BookmarkModule {
             wrap("unbind_client", {
                 let h = self.handle.clone();
                 move |_| h.unbind_client()
+            }),
+            wrap("import_file", {
+                let h = self.handle.clone();
+                move |args| h.import_file(&args)
+            }),
+            wrap("export_extension", {
+                let h = self.handle.clone();
+                move |args| h.export_extension(&args)
             }),
             wrap("reset_pair", {
                 let h = self.handle.clone();

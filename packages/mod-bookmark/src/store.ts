@@ -202,6 +202,20 @@ export const useBookmarkStore = defineStore('bookmark', {
       return await ipc<{ content: string; suggestedName: string }>('bookmark', 'export_json')
     },
 
+    /** 导入浏览器导出的书签文件（HTML/JSON），重复 URL 自动跳过 */
+    async importFile(path: string, parentId: string) {
+      return await ipc<{ found: number; added: number; skipped: number }>(
+        'bookmark',
+        'import_file',
+        { path, parentId }
+      )
+    },
+
+    /** 把内置扩展写到用户选的目录，方便手动加载 */
+    async exportExtension(dir: string) {
+      return await ipc<{ dir: string; files: number }>('bookmark', 'export_extension', { dir })
+    },
+
     async backupGithub() {
       return await ipc<{ target: string; branch: string; url?: string; sha?: string }>(
         'bookmark',

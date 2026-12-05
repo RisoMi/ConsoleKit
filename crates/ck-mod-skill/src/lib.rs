@@ -2048,8 +2048,6 @@ const MIGRATIONS: &[(i64, &str)] = &[(1,
         reason TEXT,
         at INTEGER
     );"),
-    // v10：SKILL.md frontmatter 的 display_name（展示名），name 退为辅助
-    (10, "ALTER TABLE skill_index ADD COLUMN display_name TEXT;"),
     // 标记系统（S3）：自定义标记（名称 + 颜色）与技能多对多关联
     (
         9,
@@ -2064,6 +2062,8 @@ const MIGRATIONS: &[(i64, &str)] = &[(1,
             PRIMARY KEY (skill_id, mark_id)
         );",
     ),
+    // v10：SKILL.md frontmatter 的 display_name（展示名），name 退为辅助
+    (10, "ALTER TABLE skill_index ADD COLUMN display_name TEXT;"),
 ];
 
 #[cfg(test)]

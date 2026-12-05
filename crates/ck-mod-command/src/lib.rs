@@ -67,6 +67,7 @@ struct CommandRow {
     /// 运行用的 shell：'' 默认（win→powershell / unix→zsh）、cmd、powershell、zsh
     shell: Option<String>,
     env_profile_id: Option<i64>,
+    terminal: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -179,7 +180,7 @@ impl CommandHandle {
         let items: Vec<CommandRow> = self.db.with_conn(|conn| {
             let mut stmt = conn
                 .prepare(
-                    "SELECT id, name, body, category, workdir, depends_on, shell, env_profile_id
+                    "SELECT id, name, body, category, workdir, depends_on, shell, env_profile_id, COALESCE(terminal, '')
                      FROM cmd_items ORDER BY name",
                 )
                 .map_err(|e| KernelError::Db(e.to_string()))?;
@@ -194,6 +195,7 @@ impl CommandHandle {
                         depends_on: row.get(5)?,
                         shell: row.get(6)?,
                         env_profile_id: row.get(7)?,
+                        terminal: row.get(8)?,
                     })
                 })
                 .map_err(|e| KernelError::Db(e.to_string()))?;
@@ -408,33 +410,50 @@ impl CommandHandle {
     fn run_external(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
         let id = opt_i64(args, "id")
             .ok_or_else(|| KernelError::Module("run_external: missing id".into()))?;
-        let (_, body, workdir, shell, _) = self.fetch_item(id)?;
+        let (_, body, workdir, shell, _, terminal) = self.fetch_item(id)?;
         let params = args.get("params").cloned().unwrap_or(serde_json::json!({}));
         let body = substitute(&body, &params);
 
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            // 用 --% 之外的简单形式：cmd /c start 打开新控制台跑 pwsh -NoExit
-            let probe = if shell.trim().is_empty() || shell.eq_ignore_ascii_case("powershell") {
-                "powershell"
-            } else if shell.eq_ignore_ascii_case("cmd") {
-                "cmd"
+            // 用户在命令上选了哪个终端就用哪个；留空走原来的「新控制台 + powershell -NoExit」
+            let term = terminal.trim().to_lowercase();
+            let mut cmd = if term == "wt" {
+                // Windows Terminal：-d 指定起始目录，跑完用 -NoExit 留住窗口
+                let mut c = std::process::Command::new("wt.exe");
+                if !workdir.is_empty() {
+                    c.args(["-d", workdir.as_str()]);
+                }
+                c.args(["powershell", "-NoExit", "-Command", body.as_str()]);
+                c
+            } else if term == "cmd" {
+                let mut c = std::process::Command::new("cmd");
+                c.raw_arg(format!("/k {}", body));
+                if !workdir.is_empty() {
+                    c.current_dir(&workdir);
+                }
+                c
             } else {
-                shell.as_str()
+                let probe = if shell.trim().is_empty() || shell.eq_ignore_ascii_case("powershell") {
+                    "powershell"
+                } else if shell.eq_ignore_ascii_case("cmd") {
+                    "cmd"
+                } else {
+                    shell.as_str()
+                };
+                let inner = if probe.eq_ignore_ascii_case("cmd") {
+                    format!("cmd /k {}", body)
+                } else {
+                    format!("powershell -NoExit -Command \"{}\"", body.replace('"', "'"))
+                };
+                let mut c = std::process::Command::new("cmd");
+                c.raw_arg(format!("/C start \"\" {}", inner));
+                if !workdir.is_empty() {
+                    c.current_dir(&workdir);
+                }
+                c
             };
-            let inner = if probe.eq_ignore_ascii_case("cmd") {
-                format!("cmd /k {}", body)
-            } else {
-                format!("powershell -NoExit -Command \"{}\"", body.replace('"', "'"))
-            };
-            let mut cmd = std::process::Command::new("cmd");
-            cmd.raw_arg(format!("/C start \"\" {}", inner));
-            if !workdir.is_empty() {
-                let parent = std::path::Path::new(&workdir).parent();
-                let _ = parent;
-                cmd.current_dir(&workdir);
-            }
             cmd.spawn()
                 .map_err(|e| KernelError::Module(format!("系统终端启动失败：{e}")))?;
         }
@@ -475,22 +494,23 @@ impl CommandHandle {
         let depends_on = opt_i64(args, "dependsOn");
         let shell = opt_str(args, "shell");
         let env_profile_id = opt_i64(args, "envProfileId");
+        let terminal = opt_str(args, "terminal");
         let id = opt_i64(args, "id");
         self.db.with_conn(|conn| match id {
             Some(id) => {
                 conn.execute(
                     "UPDATE cmd_items SET name=?1, body=?2, category=?3, workdir=?4, depends_on=?5,
-                        shell=?6, env_profile_id=?7 WHERE id=?8",
-                    rusqlite::params![name, body, category, workdir, depends_on, shell, env_profile_id, id],
+                        shell=?6, env_profile_id=?7, terminal=?8 WHERE id=?9",
+                    rusqlite::params![name, body, category, workdir, depends_on, shell, env_profile_id, terminal, id],
                 )
                 .map_err(|e| KernelError::Db(e.to_string()))?;
                 Ok(serde_json::json!({ "id": id }))
             }
             None => {
                 conn.execute(
-                    "INSERT INTO cmd_items (name, body, category, workdir, depends_on, shell, env_profile_id)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    rusqlite::params![name, body, category, workdir, depends_on, shell, env_profile_id],
+                    "INSERT INTO cmd_items (name, body, category, workdir, depends_on, shell, env_profile_id, terminal)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    rusqlite::params![name, body, category, workdir, depends_on, shell, env_profile_id, terminal],
                 )
                 .map_err(|e| KernelError::Db(e.to_string()))?;
                 Ok(serde_json::json!({ "id": conn.last_insert_rowid() }))
@@ -515,10 +535,13 @@ impl CommandHandle {
         })
     }
 
-    fn fetch_item(&self, id: i64) -> Result<(String, String, String, String, Option<i64>), KernelError> {
+    fn fetch_item(
+        &self,
+        id: i64,
+    ) -> Result<(String, String, String, String, Option<i64>, String), KernelError> {
         self.db.with_conn(|conn| {
             conn.query_row(
-                "SELECT name, body, COALESCE(workdir, ''), COALESCE(shell, ''), env_profile_id
+                "SELECT name, body, COALESCE(workdir, ''), COALESCE(shell, ''), env_profile_id, COALESCE(terminal, '')
                  FROM cmd_items WHERE id=?1",
                 [id],
                 |row| {
@@ -528,6 +551,7 @@ impl CommandHandle {
                         row.get::<_, String>(2)?,
                         row.get::<_, String>(3)?,
                         row.get::<_, Option<i64>>(4)?,
+                        row.get::<_, String>(5)?,
                     ))
                 },
             )
@@ -555,7 +579,7 @@ impl CommandHandle {
         params: &serde_json::Value,
         pty: bool,
     ) -> Result<Option<i64>, KernelError> {
-        let (name, body, workdir, shell, env_profile_id) = self.fetch_item(item_id)?;
+        let (name, body, workdir, shell, env_profile_id, _terminal) = self.fetch_item(item_id)?;
         let body = substitute(&body, params);
         // C2：按命令配置的 shell 包装；空 = 平台默认（win→powershell / unix→zsh）
         let (prog, prog_args) = shell_parts_for(&body, &shell);
@@ -658,6 +682,14 @@ impl CommandHandle {
                 .args(&prog_args)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
+            // Windows：不设这个标志，控制台程序会各自分配一个窗口（列表点播放时
+            // 那个「终端一闪而逝」就是它）。管道模式不需要任何窗口。
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                command.creation_flags(CREATE_NO_WINDOW);
+            }
             for (k, v) in &env_pairs {
                 command.env(k, v);
             }
@@ -805,7 +837,7 @@ impl CommandHandle {
             let total = order2.len();
             let mut aborted = false;
             for (idx, &id) in order2.iter().enumerate() {
-                let name = handle.fetch_item(id).map(|(n, _, _, _, _)| n).unwrap_or_default();
+                let name = handle.fetch_item(id).map(|(n, _, _, _, _, _)| n).unwrap_or_default();
                 bus2.publish(
                     "command.chain.progress",
                     &serde_json::json!({
@@ -938,6 +970,8 @@ const MIGRATIONS: &[(i64, &str)] = &[
         INSERT OR IGNORE INTO cmd_categories (name) VALUES ('部署');
         INSERT OR IGNORE INTO cmd_categories (name) VALUES ('脚本');",
     ),
+    // v5：系统终端用哪个终端程序（空 = 平台默认）
+    (5, "ALTER TABLE cmd_items ADD COLUMN terminal TEXT;"),
 ];
 
 impl DomainModule for CommandModule {

@@ -1711,6 +1711,12 @@ function onAssignChange() {
     animation: ck-fade 0.3s ease-out forwards;
   }
 }
+/* 图标是从 exe 里抽的位图：老程序最大只有 32×32，放到 48/64 会被放大。
+   交给浏览器做高质量对比度缩放，比默认双线性清晰一截。 */
+.icon-img,
+.combo-tile-img {
+  image-rendering: -webkit-optimize-contrast;
+}
 .icon-box {
   position: relative;
   display: inline-flex;

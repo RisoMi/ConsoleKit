@@ -8,7 +8,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ConfirmDialog, PageHeader, ToastStack } from '@ck/ui'
-import { escStack, openUrl, shellSaveFile } from '@ck/kernel'
+import { escStack, openUrl, revealPath, shellPickDir, shellPickFile, shellSaveFile } from '@ck/kernel'
 import { useBookmarkStore, type ItemRow } from '../store'
 
 const router = useRouter()
@@ -36,6 +36,8 @@ const confirmDel = ref<ItemRow | null>(null)
 const ghOpen = ref(false)
 const ghForm = ref({ repo: '', path: '', branch: '', token: '' })
 const busy = ref(false)
+/** 刚导入了操作，提示条上显示「等待扩展执行」 */
+const awaiting = ref(false)
 
 let poll: ReturnType<typeof setInterval> | undefined
 
@@ -303,6 +305,52 @@ async function saveGh() {
   }
 }
 
+async function doImport() {
+  if (!store.roots) {
+    toasts.value?.pushToast({ tone: 'info', title: '先连接浏览器扩展再导入' })
+    return
+  }
+  const path = await shellPickFile('书签文件', 'html,json')
+  if (!path) return
+  // 目标：当前选中的文件夹；在「全部书签」时落到书签栏根
+  const target =
+    activeFolder.value !== 'all'
+      ? activeFolder.value
+      : (store.roots.bookmark_bar?.id ?? store.roots.other?.id ?? '')
+  if (!target) {
+    toasts.value?.pushToast({ tone: 'error', title: '找不到可用的目标文件夹' })
+    return
+  }
+  try {
+    const r = await store.importFile(path, target)
+    awaiting.value = r.added > 0
+    toasts.value?.pushToast({
+      tone: r.added > 0 ? 'success' : 'info',
+      title: r.added > 0 ? `已排队导入 ${r.added} 条` : '没有新书签',
+      subtitle: `解析 ${r.found} 条 · 跳过重复 ${r.skipped} 条；浏览器扩展会在 1 分钟内写入`,
+    })
+    await store.load()
+  } catch (e) {
+    toasts.value?.pushToast({ tone: 'error', title: '导入失败', subtitle: String(e) })
+  }
+}
+
+async function doDownloadExtension() {
+  const dir = await shellPickDir('选择保存扩展的目录')
+  if (!dir) return
+  try {
+    const r = await store.exportExtension(dir)
+    toasts.value?.pushToast({
+      tone: 'success',
+      title: `扩展已写到 bookmark-bridge/（${r.files} 个文件）`,
+      subtitle: '去浏览器扩展页「加载已解压的扩展程序」选这个目录',
+    })
+    await revealPath(r.dir)
+  } catch (e) {
+    toasts.value?.pushToast({ tone: 'error', title: '导出扩展失败', subtitle: String(e) })
+  }
+}
+
 async function doBackup() {
   busy.value = true
   try {
@@ -391,7 +439,11 @@ function folderVisible(f: { depth: number; parentId: string | null }, path: { id
             <button type="button" @click="doExport('json')">导出为 JSON（备份/迁移）</button>
           </div>
         </div>
+        <button class="btn ghost" type="button" @click="doImport">导入书签</button>
         <button class="btn ghost" type="button" :disabled="busy" @click="openGh">GitHub 备份</button>
+        <button class="btn ghost" type="button" title="把内置扩展写到本地目录" @click="doDownloadExtension">
+          下载扩展
+        </button>
       </template>
     </PageHeader>
 

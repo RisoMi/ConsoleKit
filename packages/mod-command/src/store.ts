@@ -14,6 +14,8 @@ export interface CommandRow {
   dependsOn: number | null
   /** 运行 shell：'' 默认（win powershell / unix zsh）、cmd、powershell、zsh */
   shell: string | null
+  /** 系统终端用哪个程序：'' 默认 / wt / cmd */
+  terminal: string | null
   envProfileId: number | null
 }
 
@@ -160,6 +162,7 @@ export const useCommandStore = defineStore('command', {
       workdir?: string
       dependsOn?: number
       shell?: string
+      terminal?: string
       envProfileId?: number
     }) {
       await ipc('command', 'upsert', payload as unknown as Record<string, unknown>)

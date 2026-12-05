@@ -42,6 +42,7 @@ const form = ref({
   workdir: '',
   dependsOn: undefined as number | undefined,
   shell: '',
+  terminal: '',
   envProfileId: undefined as number | undefined,
 })
 
@@ -72,6 +73,18 @@ function openEnvEdit(p: { id: number; name: string; vars: string }) {
 
 function addEnvRow() {
   envEdit.value?.rows.push({ k: '', v: '' })
+}
+
+/** 预设只补 KEY（VALUE 留给用户填）；已存在的在界面上置灰 */
+function addEnvPreset(key: string) {
+  const rows = envEdit.value?.rows
+  if (!rows) return
+  if (rows.some((r) => r.k.trim().toUpperCase() === key)) return
+  rows.push({ k: key, v: '' })
+}
+
+function envPresetUsed(key: string): boolean {
+  return (envEdit.value?.rows ?? []).some((r) => r.k.trim().toUpperCase() === key)
 }
 
 function removeEnvRow(i: number) {
@@ -132,6 +145,17 @@ async function doCatRename() {
   catRename.value = null
 }
 const paramValues = ref<Record<string, string>>({})
+/** 参数占位帮助卡 */
+const paramHelp = ref(false)
+
+/** 常见环境变量预设：点一下只补 KEY，VALUE 留给用户填 */
+const ENV_PRESETS = [
+  { k: 'JAVA_HOME', hint: 'JDK 安装目录，如 C:\Program Files\Java\jdk-21' },
+  { k: 'MAVEN_HOME', hint: 'Maven 目录，供 mvn 脚本引用' },
+  { k: 'NODE_OPTIONS', hint: '如 --max-old-space-size=4096' },
+  { k: 'PYTHONPATH', hint: '额外模块搜索路径' },
+  { k: 'PATH', hint: '想要追加还是覆盖？建议完整写出目标值' },
+]
 
 onMounted(async () => {
   await store.init()
@@ -235,6 +259,7 @@ function openEditor(item: CommandRow) {
     workdir: item.workdir ?? '',
     dependsOn: item.dependsOn ?? undefined,
     shell: item.shell ?? '',
+    terminal: item.terminal ?? '',
     envProfileId: item.envProfileId ?? undefined,
   }
   paramValues.value = Object.fromEntries(store.paramsOf(item).map((k) => [k, '']))
@@ -243,7 +268,7 @@ function openEditor(item: CommandRow) {
 function newCommand() {
   editing.value = true
   selectedId.value = null
-  form.value = { id: undefined, name: '', body: '', category: '', workdir: '', dependsOn: undefined, shell: '', envProfileId: undefined }
+  form.value = { id: undefined, name: '', body: '', category: '', workdir: '', dependsOn: undefined, shell: '', terminal: '', envProfileId: undefined }
   paramValues.value = {}
 }
 
@@ -256,6 +281,7 @@ async function saveForm() {
     workdir: form.value.workdir || undefined,
     dependsOn: form.value.dependsOn,
     shell: form.value.shell || undefined,
+    terminal: form.value.terminal || undefined,
     envProfileId: form.value.envProfileId,
   })
   editing.value = false
@@ -392,12 +418,28 @@ function fmtTime(ms: number | null): string {
           </div>
           <label class="field">
             <span>名称</span>
-            <input v-model="form.name" type="text" placeholder="npm run dev" />
+            <input v-model="form.name" type="text" placeholder="命令名称，如：启动开发服务器" />
           </label>
           <label class="field">
-            <span>命令体（${var} 为参数占位）</span>
+            <span>
+              命令体
+              <button
+                class="tip-dot btn-dot"
+                type="button"
+                title="查看 ${var} 参数占位用法"
+                @click.prevent="paramHelp = !paramHelp"
+              >
+                ?
+              </button>
+            </span>
             <textarea v-model="form.body" rows="4" class="mono" placeholder="python export.py --start ${start}" />
           </label>
+          <div v-if="paramHelp" class="help-card">
+            <b>命令体里写 <code>${name}</code> 就声明了一个参数。</b>
+            <p>保存后详情页会出现对应输入框；运行时用填的值替换，没填则保留原样。</p>
+            <p>示例：<code>python export.py --start ${start} --region ${region}</code></p>
+            <p>固定值直接写死即可，不必每个都做成参数。</p>
+          </div>
           <div class="field-pair">
             <label class="field">
               <span>分类</span>
@@ -407,13 +449,27 @@ function fmtTime(ms: number | null): string {
               </select>
             </label>
             <label class="field">
-              <span>运行 Shell</span>
+              <span>
+                运行 Shell
+                <span class="tip-dot" title="留空即跟随系统：Windows 用 PowerShell，macOS 用 zsh">?</span>
+              </span>
               <select v-model="form.shell">
-                <option value="">默认（Windows → PowerShell / macOS → zsh）</option>
+                <option value="">默认</option>
                 <option value="powershell">PowerShell</option>
                 <option value="cmd">cmd</option>
                 <option value="zsh">zsh</option>
                 <option value="sh">sh</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>
+                系统终端
+                <span class="tip-dot" title="仅 Windows 生效：点「系统终端」时用哪个程序打开">?</span>
+              </span>
+              <select v-model="form.terminal">
+                <option value="">默认（新控制台窗口）</option>
+                <option value="wt">Windows Terminal</option>
+                <option value="cmd">cmd（/k 保留窗口）</option>
               </select>
             </label>
             <label class="field">
@@ -490,9 +546,14 @@ function fmtTime(ms: number | null): string {
             <button class="btn ghost" type="button" @click="runInPty" title="交互式终端（PTY 会话）">
               交互终端
             </button>
-            <button class="btn ghost" type="button" @click="runInSystemTerminal" title="用系统终端打开">
+            <button class="btn ghost" type="button" @click="runInSystemTerminal" title="在系统终端窗口里打开（应用外）">
               系统终端
             </button>
+          </div>
+          <div class="hint run-explain">
+            运行 = 管道执行，输出进「运行中心」与下方最近输出，不能中途输入；
+            交互终端 = PTY 会话，可在终端页直接输入；
+            系统终端 = 交给系统终端窗口，在应用外执行。
           </div>
         </template>
 
@@ -537,6 +598,20 @@ function fmtTime(ms: number | null): string {
                   <button class="kv-del" type="button" title="删除这一项" @click="removeEnvRow(i)">✕</button>
                 </div>
                 <button class="kv-add" type="button" @click="addEnvRow">＋ 添加变量</button>
+              </div>
+              <div class="env-presets">
+                <span class="env-presets-label">常见变量</span>
+                <button
+                  v-for="p in ENV_PRESETS"
+                  :key="p.k"
+                  class="env-chip mono"
+                  type="button"
+                  :title="p.hint"
+                  :disabled="envPresetUsed(p.k)"
+                  @click="addEnvPreset(p.k)"
+                >
+                  ＋ {{ p.k }}
+                </button>
               </div>
             </div>
             <div class="dialog-actions">
@@ -599,6 +674,87 @@ function fmtTime(ms: number | null): string {
 </template>
 
 <style scoped>
+/* 行内问号提示点 */
+.tip-dot {
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  margin-left: 4px;
+  border-radius: 999px;
+  border: 1px solid var(--ck-line-strong);
+  background: var(--ck-panel-sunken);
+  color: var(--ck-on-surface-3);
+  font-size: 9px;
+  line-height: 1;
+  cursor: help;
+}
+.btn-dot {
+  cursor: pointer;
+  font-family: var(--ck-font);
+}
+.btn-dot:hover {
+  color: var(--ck-accent);
+  border-color: var(--ck-accent);
+}
+.help-card {
+  margin: 6px 0 8px;
+  padding: 10px 12px;
+  border-radius: var(--ck-radius-m);
+  border: 1px solid var(--ck-line);
+  background: var(--ck-panel-sunken);
+  font-size: 11px;
+  line-height: 1.7;
+  color: var(--ck-on-surface-2);
+}
+.help-card b {
+  color: var(--ck-on-surface);
+}
+.help-card p {
+  margin: 4px 0 0;
+}
+.help-card code {
+  font-family: var(--ck-mono);
+  font-size: 10px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--ck-panel);
+  border: 1px solid var(--ck-line);
+}
+.run-explain {
+  margin-top: 6px;
+  line-height: 1.6;
+}
+.env-presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+.env-presets-label {
+  font-size: 10px;
+  color: var(--ck-on-surface-3);
+}
+.env-chip {
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--ck-line);
+  border-radius: 999px;
+  background: var(--ck-panel);
+  color: var(--ck-on-surface-2);
+  font-size: 10px;
+  cursor: pointer;
+}
+.env-chip:hover:not(:disabled) {
+  color: var(--ck-accent);
+  border-color: var(--ck-accent);
+}
+.env-chip:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
 .cmd-page {
   display: flex;
   flex-direction: column;
