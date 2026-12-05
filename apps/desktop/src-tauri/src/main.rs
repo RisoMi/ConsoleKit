@@ -236,10 +236,15 @@ fn shell_reveal(path: String) -> Result<(), String> {
     if cfg!(target_os = "macos") {
         // macOS 的「在 Finder 中显示」是 `open -R`（reveal）。
         // 只写 `open` 会直接把目标打开——点「打开所在位置」变成启动那个应用。
-        std::process::Command::new("open")
+        // 失败原因只在 stderr 里（退出码非 0），必须捞出来，否则前端只能显示"没反应"。
+        let out = std::process::Command::new("open")
             .args(["-R", &path])
-            .spawn()
+            .output()
             .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(if err.is_empty() { "open -R 失败".into() } else { err });
+        }
     } else if cfg!(windows) {
         std::process::Command::new("explorer").arg(&path).spawn().map_err(|e| e.to_string())?;
     } else {

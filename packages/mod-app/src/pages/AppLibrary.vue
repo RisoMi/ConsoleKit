@@ -7,7 +7,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { PageHeader, FilterBar, ConfirmDialog, ToastStack, Skeleton, CloseButton } from '@ck/ui'
-import { escStack, onDragDrop, shellPickFile } from '@ck/kernel'
+import { escStack, onDragDrop, shellPickFile, usePlatform } from '@ck/kernel'
 import { useAppStore } from '../store'
 import { useLongPress } from '../longPress'
 import type { AppRow, ComboRow } from '../store'
@@ -15,6 +15,14 @@ import type { AppRow, ComboRow } from '../store'
 const router = useRouter()
 const route = useRoute()
 const store = useAppStore()
+const { isMac } = usePlatform()
+
+/** 统一的错误文案（IPC 抛出来的可能是字符串也可能是 {message}） */
+function errText(e: unknown): string {
+  if (typeof e === 'string') return e
+  if (e && typeof e === 'object' && 'message' in e) return String((e as { message: unknown }).message)
+  return String(e)
+}
 
 // ---------------- 视图状态 ----------------
 const activeCategory = ref<string>('全部')
@@ -434,8 +442,7 @@ async function removeFromCombo(id: number) {
 
 /** 弹窗里双击成员 = 启动（和网格里双击应用卡一致） */
 function launchFromCombo(it: AppRow) {
-  playLaunchFx(it.id)
-  void store.launch(it.id)
+  void launchAndReport(it)
 }
 
 /** F-02 右键菜单（组合瓦片）：打开 / 解散 */
@@ -893,13 +900,17 @@ function ctxRun(action: 'launch' | 'reveal' | 'edit' | 'remove') {
   ctxSub.value = null
   if (!it) return
   if (action === 'launch') {
-    playLaunchFx(it.id)
-    void store.launch(it.id)
+    void launchAndReport(it)
   }
   else if (action === 'reveal') {
-    void store.reveal(it.id).then((r) => {
-      toasts.value?.pushToast({ tone: 'info', title: '已定位', subtitle: r.opened })
-    })
+    void store
+      .reveal(it.id)
+      .then((r) => {
+        toasts.value?.pushToast({ tone: 'info', title: '已定位', subtitle: r.opened })
+      })
+      .catch((e) => {
+        toasts.value?.pushToast({ tone: 'error', title: '定位失败', subtitle: errText(e) })
+      })
   }
   else if (action === 'edit') openEditor(it)
   else confirmDelete.value = it
@@ -964,11 +975,24 @@ function playLaunchFx(id: number) {
   })
 }
 
+/** 启动 + 失败要能看见：后端现在会把 open 的 stderr 带回来，别静默吞掉 */
+async function launchAndReport(it: AppRow) {
+  playLaunchFx(it.id)
+  try {
+    await store.launch(it.id)
+  } catch (e) {
+    toasts.value?.pushToast({
+      tone: 'error',
+      title: `打开「${it.name}」失败`,
+      subtitle: errText(e),
+    })
+  }
+}
+
 /** 双击启动：长按刚触发时那一下不算双击（同原版 ItemCard 的 hasFired 拦截） */
 function onCardDblClick(it: AppRow) {
   if (store.selecting || press.hasFired()) return
-  playLaunchFx(it.id)
-  void store.launch(it.id)
+  void launchAndReport(it)
 }
 
 /** Esc 逐层退出：多选态入栈（brief §7：多选态在右键菜单之后、清空搜索之前） */
@@ -1576,7 +1600,9 @@ function onAssignChange() {
               <div v-if="store.groups.length === 0" class="ctx-empty">还没有分类，页面头「新建分类」创建。</div>
             </div>
           </div>
-          <button class="ctx-item" type="button" @click="ctxRun('reveal')">在资源管理器中显示</button>
+          <button class="ctx-item" type="button" @click="ctxRun('reveal')">
+            {{ isMac ? '在访达中显示' : '在资源管理器中显示' }}
+          </button>
           <button class="ctx-item" type="button" @click="ctxRun('edit')">编辑…</button>
           <button class="ctx-item danger" type="button" @click="ctxRun('remove')">删除…</button>
         </div>

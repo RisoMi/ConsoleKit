@@ -291,10 +291,14 @@ impl AppHandle {
             .get("id")
             .and_then(|v| v.as_i64())
             .ok_or_else(|| KernelError::Module("launch: missing id".into()))?;
-        let (name, path, app_args, workdir) = self.fetch(id)?;
+        let (name, raw_path, app_args, workdir) = self.fetch(id)?;
 
-        // 路径展开：支持 ~ 前缀（Windows 无 ~/.app 场景，主要面向 mac/linux）
-        let path = shellexpand_home(&path);
+        // 打开前先找一条真的存在的路径：老数据里的路径可能是坏的（mac 上曾被写成
+        // `\Applications\X.app`），找不到就明确报错——原来失败是静默的，
+        // 用户看到的就是"双击没反应"。
+        let path = self
+            .usable_app_path(id, &name, &raw_path)
+            .ok_or_else(|| KernelError::Module(format!("找不到「{name}」的文件：{raw_path}")))?;
 
         #[cfg(windows)]
         {
@@ -349,12 +353,22 @@ impl AppHandle {
                 command.arg("--args");
                 command.args(a.split_whitespace());
             }
-            if let Some(w) = &workdir {
-                command.current_dir(shellexpand_home(w));
+            // 工作目录只对命令行程序有意义，且空串会让 spawn 直接 ENOENT
+            if let Some(w) = workdir.as_deref().filter(|w| !w.trim().is_empty()) {
+                command.current_dir(expand_env_vars(&shellexpand_home(w)));
             }
-            command
-                .spawn()
+            // 用 output() 而不是 spawn()：open 失败时只有退出码和 stderr，
+            // spawn 成功 ≠ 打开成功，不查就等于静默失败。
+            let out = command
+                .output()
                 .map_err(|e| KernelError::Module(format!("launch \"{name}\": {e}")))?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                return Err(KernelError::Module(format!(
+                    "打开「{name}」失败：{}",
+                    if err.is_empty() { "open 返回非零" } else { &err }
+                )));
+            }
         }
 
         #[cfg(all(unix, not(target_os = "macos")))]
@@ -385,24 +399,93 @@ impl AppHandle {
     }
 
     /// 在访达 / 资源管理器中定位（F-02 右键菜单项）
+    /// 挑一个真的存在的路径用于「打开 / 定位」。
+    ///
+    /// 为什么需要它：老版本在 macOS 上把 `/Applications/X.app` 写成了 `\Applications\X.app`
+    /// （Windows 归一化），文件根本不存在；而 `open` 失败只返回退出码、报错在 stderr，
+    /// 之前 `spawn().ok()` 把它吞了 —— 用户看到的就是"双击没反应、右键定位也没反应"。
+    /// 这里按 path → target_path → 同名 .app 兜底找一遍，找到就顺手回写数据库（自愈）。
+    fn usable_app_path(&self, id: i64, name: &str, raw_path: &str) -> Option<String> {
+        let expanded = expand_env_vars(&shellexpand_home(raw_path));
+        if Path::new(&expanded).exists() {
+            return Some(expanded);
+        }
+
+        // 扫描时解析出的真实目标（快捷方式指向的 exe / app）
+        let target: Option<String> = self
+            .db
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT target_path FROM app_items WHERE id=?1",
+                    [id],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .map_err(|e| KernelError::Db(e.to_string()))
+            })
+            .ok()
+            .flatten();
+        if let Some(t) = target {
+            let te = expand_env_vars(&shellexpand_home(&t));
+            if Path::new(&te).exists() {
+                self.heal_path(id, &te);
+                return Some(te);
+            }
+        }
+
+        // 按名称在标准应用目录里找同名 .app（只对 macOS 有意义）
+        #[cfg(target_os = "macos")]
+        {
+            let dirs = [
+                "/Applications",
+                "/System/Applications",
+                "/System/Applications/Utilities",
+                "/Applications/Utilities",
+            ];
+            for d in dirs {
+                let cand = Path::new(d).join(format!("{name}.app"));
+                if cand.exists() {
+                    let hit = cand.to_string_lossy().to_string();
+                    self.heal_path(id, &hit);
+                    return Some(hit);
+                }
+            }
+        }
+        None
+    }
+
+    /// 把修好的路径写回库（顺带清图标缓存，图标按路径 hash 存，换了路径要重抽）
+    fn heal_path(&self, id: i64, fixed: &str) {
+        let _ = self.db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE app_items SET path=?1, icon_path=NULL WHERE id=?2",
+                rusqlite::params![fixed, id],
+            )
+            .map_err(|e| KernelError::Db(e.to_string()))
+        });
+    }
+
     fn reveal(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
         let id = args
             .get("id")
             .and_then(|v| v.as_i64())
             .ok_or_else(|| KernelError::Module("reveal: missing id".into()))?;
-        let row = self.fetch(id)?;
-        let path = shellexpand_home(&row.1);
-        // 图标/目标语义：快捷方式定位到它指向的真实位置（用户期望"图标在哪就打开哪"）
-        // 目标语义：优先真实程序（图标在哪打开哪）；解析不出可用目标时退回快捷方式本身
-        let original = path.clone();
-        let resolved = self
-            .resolve_icon_source(&path)
-            .map(|t| t.to_string_lossy().to_string())
-            .filter(|t| std::path::Path::new(t).exists())
-            .unwrap_or_else(|| original.clone());
-        let path = normalize_path(&resolved);
+        let (name, raw_path, _args, _wd) = self.fetch(id)?;
+        let path = self
+            .usable_app_path(id, &name, &raw_path)
+            .ok_or_else(|| KernelError::Module(format!("找不到「{name}」的文件：{raw_path}")))?;
+        let path = normalize_path(&path);
         if cfg!(target_os = "macos") {
-            Command::new("open").arg("-R").arg(&path).spawn().ok();
+            // `open` 失败只回退出码、原因在 stderr：不检查就会"点了没反应"
+            let out = Command::new("open")
+                .arg("-R")
+                .arg(&path)
+                .output()
+                .map_err(|e| KernelError::Module(format!("open -R 启动失败：{e}")))?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                return Err(KernelError::Module(format!("定位失败：{err}")));
+            }
+            return Ok(serde_json::json!({ "opened": path }));
         } else if cfg!(windows) {
             // ⚠ explorer 的 /select 与路径必须在同一个参数里（逗号紧跟路径）。
             // 且必须用 raw_arg：普通 .arg 会把内嵌引号转义成 \" 导致 explorer 解析失败
@@ -1484,6 +1567,52 @@ mod tests {
         let out = shellexpand_home("~/Tools/x");
         assert!(!out.starts_with('~'), "~ 应被展开，实际：{out}");
         assert_eq!(shellexpand_home("/usr/bin"), "/usr/bin");
+    }
+
+    /// macOS：被旧版 Windows 归一化搞坏的路径能自愈到真实 .app，并回写数据库
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_mangled_path_is_healed() {
+        let db = Arc::new(KernelDb::open_in_memory().unwrap());
+        let bus = Arc::new(EventBus::new());
+        let module = AppModule::new(
+            db.clone(),
+            bus,
+            std::env::temp_dir().join("ck-heal-icons"),
+        );
+        db.with_conn(|conn| {
+            conn.execute_batch(
+                "CREATE TABLE app_items(
+                    id INTEGER PRIMARY KEY, name TEXT, path TEXT,
+                    target_path TEXT, icon_path TEXT);",
+            )
+            .map_err(|e| KernelError::Db(e.to_string()))?;
+            conn.execute(
+                "INSERT INTO app_items(id, name, path) VALUES (1, 'Calculator', '\\System\\Applications\\Calculator.app')",
+                [],
+            )
+            .map_err(|e| KernelError::Db(e.to_string()))?;
+            Ok(())
+        })
+        .unwrap();
+
+        let hit = module.handle.usable_app_path(
+            1,
+            "Calculator",
+            "\\System\\Applications\\Calculator.app",
+        );
+        assert_eq!(
+            hit.as_deref(),
+            Some("/System/Applications/Calculator.app"),
+            "应按名字兜底找到真实 .app"
+        );
+        let healed: String = db
+            .with_conn(|conn| {
+                conn.query_row("SELECT path FROM app_items WHERE id=1", [], |r| r.get(0))
+                    .map_err(|e| KernelError::Db(e.to_string()))
+            })
+            .unwrap();
+        assert_eq!(healed, "/System/Applications/Calculator.app", "修好的路径要回写");
     }
 
     /// 非 Windows：路径必须原样保留（POSIX 分隔符是 /，反斜杠是合法文件名字符）
