@@ -57,6 +57,9 @@ impl RunRegistry {
 // ---------------- 数据模型 ----------------
 
 #[derive(Debug, Serialize)]
+/// fetch_item 的返回：name / body / workdir / shell / envProfileId / terminal
+type ItemTuple = (String, String, String, String, Option<i64>, String);
+
 struct CommandRow {
     id: i64,
     name: String,
@@ -535,10 +538,7 @@ impl CommandHandle {
         })
     }
 
-    fn fetch_item(
-        &self,
-        id: i64,
-    ) -> Result<(String, String, String, String, Option<i64>, String), KernelError> {
+    fn fetch_item(&self, id: i64) -> Result<ItemTuple, KernelError> {
         self.db.with_conn(|conn| {
             conn.query_row(
                 "SELECT name, body, COALESCE(workdir, ''), COALESCE(shell, ''), env_profile_id, COALESCE(terminal, '')

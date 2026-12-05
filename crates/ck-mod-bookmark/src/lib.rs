@@ -390,7 +390,7 @@ impl BookmarkHandle {
     /// 把内置的 MV3 扩展写到用户选的目录（写 zip 要额外依赖，直接摊开成文件夹更好改）
     fn export_extension(&self, args: &serde_json::Value) -> Result<serde_json::Value, KernelError> {
         let dir = str_arg(args, "dir")?;
-        let target = PathBuf::from(shellexpand_home(&dir)).join("bookmark-bridge");
+        let target = PathBuf::from(&dir).join("bookmark-bridge");
         std::fs::create_dir_all(&target)
             .map_err(|e| KernelError::Module(format!("创建目录失败：{e}")))?;
         const FILES: [(&str, &str); 5] = [
