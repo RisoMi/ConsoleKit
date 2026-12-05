@@ -406,6 +406,10 @@ impl AppHandle {
     /// 之前 `spawn().ok()` 把它吞了 —— 用户看到的就是"双击没反应、右键定位也没反应"。
     /// 这里按 path → target_path → 同名 .app 兜底找一遍，找到就顺手回写数据库（自愈）。
     fn usable_app_path(&self, id: i64, name: &str, raw_path: &str) -> Option<String> {
+        // 只有 macOS 的「同名 .app 兜底」会用到 name（Windows/Linux 的路径是准确的），
+        // 显式消费一下，否则 Windows 的 clippy -D warnings 会报 unused variable。
+        #[cfg(not(target_os = "macos"))]
+        let _ = name;
         let expanded = expand_env_vars(&shellexpand_home(raw_path));
         if Path::new(&expanded).exists() {
             return Some(expanded);
