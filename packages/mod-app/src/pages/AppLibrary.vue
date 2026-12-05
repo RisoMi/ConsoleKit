@@ -1420,6 +1420,7 @@ function onAssignChange() {
                   !!comboDrag &&
                   comboDrag.over === comboView.members.length &&
                   i === comboView.members.length - 1,
+                'launch-fx': launchFxId === m.id,
               }"
               :title="`${m.name}（双击启动，按住拖动可排序）`"
               @pointerdown="onTileDown($event, m)"
@@ -1702,13 +1703,30 @@ function onAssignChange() {
 .card.checked {
   background: var(--ck-accent-soft);
 }
-/* 双击启动回应：图标本体弹跳 + 中心光环，卡片外壳不动（对齐 AppMgr icon-pop / icon-ring） */
+/* 双击启动回应：图标本体弹跳 + 中心光环，卡片外壳不动（对齐 AppMgr icon-pop / icon-ring）
+ *
+ * macOS 的 WKWebView 和 Windows 的 WebView2 在合成上的默认行为不一样：
+ * 缩放 + 旋转的 <img> 如果不提升成合成层，WebKit 会逐帧重新栅格化这张位图
+ * （Windows 那边多数情况会自动提升，所以只有 mac 看着顿）。
+ * will-change 只挂在动画期间（680ms 后类被撤掉），不会给几百张卡片留下常驻图层。
+ */
+.card.launch-fx .icon-box,
+.card.launch-fx .icon-box > .icon {
+  will-change: transform;
+}
 .card.launch-fx .icon-box::after {
+  will-change: transform, opacity;
   animation: ck-ring 0.6s ease-out forwards;
 }
 .card.launch-fx .icon-box > .icon {
   transform-origin: center center;
-  animation: ck-pop 0.42s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  backface-visibility: hidden;
+  animation: ck-pop 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+/* 双击 = 两下 pointer 按下，`:active` 会把卡片压两次（0.98 → 1 → 0.98 → 1），
+   和图标弹跳叠起来就是"先抖一下再弹"。动画期间沿用 hover 的位移，不再缩。 */
+.card.launch-fx:active {
+  transform: translateY(-2px);
 }
 @media (prefers-reduced-motion: reduce) {
   .card.launch-fx .icon-box > .icon {
@@ -1986,6 +2004,34 @@ function onAssignChange() {
   width: 44px;
   height: 44px;
   flex: none;
+}
+/* 组合瓦片里双击启动的回应（与网格卡片同一套 ck-pop / ck-ring）。
+   之前 launchFromCombo 也调了 playLaunchFx，但模板只有网格卡片读 launchFxId，
+   组合里双击什么都没发生 —— 换成组合瓦片自己认这个状态。 */
+.combo-tile.launch-fx .combo-tile-icon {
+  position: relative;
+  will-change: transform;
+}
+.combo-tile.launch-fx .combo-tile-icon::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 44px;
+  height: 44px;
+  border: 2px solid var(--ck-accent);
+  border-radius: 50%;
+  transform: translate(-50%, -50%) scale(0.85);
+  opacity: 0;
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: ck-ring 0.6s ease-out forwards;
+}
+.combo-tile.launch-fx .combo-tile-img,
+.combo-tile.launch-fx .combo-tile-letter {
+  transform-origin: center center;
+  backface-visibility: hidden;
+  animation: ck-pop 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 .combo-tile-img {
   width: 44px;

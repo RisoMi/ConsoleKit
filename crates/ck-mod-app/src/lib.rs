@@ -343,7 +343,10 @@ impl AppHandle {
         {
             let mut command = Command::new("open");
             command.arg(&path);
-            if let Some(a) = &app_args {
+            // 参数必须跟在 `--args` 后面：`open X.app foo bar` 会被当成"再打开这三个文件"，
+            // 应用一个参数都收不到。
+            if let Some(a) = app_args.as_deref().filter(|a| !a.trim().is_empty()) {
+                command.arg("--args");
                 command.args(a.split_whitespace());
             }
             if let Some(w) = &workdir {
@@ -1033,15 +1036,24 @@ fn shellexpand_home(path: &str) -> String {
 /// 路径规范化：Windows 下统一反斜杠并去掉 \\?\ 前缀。
 /// ⚠ 混合斜杠会让 explorer 把 `/Windows` 这类片段当命令行开关，
 /// /select 失效 → 打开默认目录（实机：C:\ProgramData\Microsoft/Windows/...）
+///
+/// ⚠ macOS / Linux **必须原样返回**：那边的分隔符就是 `/`，反斜杠是**合法文件名字符**。
+/// 早先这里不分平台一律 `replace('/', "\\")`，结果扫出来的
+/// `/Applications/Safari.app` 被写成 `\Applications\Safari.app`：
+/// 路径不存在 → 图标抽不到（整页退化成首字母色块）、双击启动也找不到目标。
 fn normalize_path(input: &str) -> String {
-    let mut out = input.replace('/', "\\");
     #[cfg(windows)]
     {
+        let mut out = input.replace('/', "\\");
         if let Some(rest) = out.strip_prefix("\\\\?\\") {
             out = rest.to_string();
         }
+        out
     }
-    out
+    #[cfg(not(windows))]
+    {
+        input.to_string()
+    }
 }
 
 /// 展开环境变量后判断存在性（lnk 的 target 常带 %ProgramFiles% 这类变量）
@@ -1246,6 +1258,19 @@ const MIGRATIONS: &[(i64, &str)] = &[
         9,
         "ALTER TABLE app_items ADD COLUMN is_system INTEGER NOT NULL DEFAULT 0;
          UPDATE app_items SET is_system = 1 WHERE lower(path) LIKE '%\\programdata\\%';",
+    ),
+    // v10：macOS 上扫出来的路径被 Windows 归一化搞坏了
+    //     （/Applications/X.app → \Applications\X.app，路径不存在 → 没图标、启动也找不到目标）。
+    //     这里把「以单反斜杠开头」的路径还原成斜杠；Windows 不会产生这种形态
+    //     （盘符开头，UNC 是两个反斜杠），所以这条迁移在两边都安全。
+    //     icon_path 一并清空，让下次打开按正确路径重抽。
+    (
+        10,
+        "UPDATE app_items SET path = replace(path, '\\', '/')
+           WHERE path LIKE '\\%' AND path NOT LIKE '\\\\%';
+         UPDATE app_items SET target_path = replace(target_path, '\\', '/')
+           WHERE target_path LIKE '\\%' AND target_path NOT LIKE '\\\\%';
+         UPDATE app_items SET icon_path = NULL;",
     ),
 ];
 
@@ -1461,6 +1486,22 @@ mod tests {
         assert_eq!(shellexpand_home("/usr/bin"), "/usr/bin");
     }
 
+    /// 非 Windows：路径必须原样保留（POSIX 分隔符是 /，反斜杠是合法文件名字符）
+    ///
+    /// 回归：`normalize_path` 曾经不分平台把 `/` 全部替换成 `\`，
+    /// mac 上扫出来的 `/Applications/Safari.app` 变成 `\Applications\Safari.app`
+    /// → 路径不存在 → 图标全空、双击也找不到目标。
+    #[cfg(not(windows))]
+    #[test]
+    fn normalize_path_keeps_posix() {
+        assert_eq!(
+            normalize_path("/Applications/Safari.app"),
+            "/Applications/Safari.app"
+        );
+        // 反斜杠在 POSIX 里是普通字符，不能被当分隔符吞掉
+        assert_eq!(normalize_path("/tmp/a\\b.app"), "/tmp/a\\b.app");
+    }
+
     /// R4：命名空间隔离
     #[test]
     fn namespace_is_enforced() {
@@ -1620,6 +1661,7 @@ mod tests {
 
     /// 路径规范化：混合斜杠 → 全反斜杠（explorer /select 才认）
     #[test]
+    #[cfg(windows)]
     fn normalize_path_works() {
         assert_eq!(
             normalize_path("C:\\ProgramData\\Microsoft/Windows/Start Menu\\x.lnk"),
