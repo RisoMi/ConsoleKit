@@ -92,11 +92,13 @@ function parentOf(p: string): string {
   const i = p.lastIndexOf('/')
   return i < 0 ? '' : p.slice(0, i)
 }
-/** 直接挂在某个目录下的文件（不含更深层） */
+/** 直接挂在某个目录下的文件（不含更深层）；d='' 即技能根 */
 function filesIn(d: string) {
   return files.value.filter((f) => {
-    if (!f.name.startsWith(d + '/')) return false
-    return !f.name.slice(d.length + 1).includes('/')
+    // 根目录不能走 startsWith('/') 判断——那会把 SKILL.md 这类根文件全排除掉，
+    // 新建时的重名检测就永远看不到已有文件（会直接覆盖「新建文件.md」）
+    const rest = d ? (f.name.startsWith(d + '/') ? f.name.slice(d.length + 1) : null) : f.name
+    return rest !== null && !rest.includes('/')
   })
 }
 function toggleDir(d: string) {
@@ -580,6 +582,23 @@ async function buildMeta(fmt: MetaFormat): Promise<Record<string, unknown>> {
 async function addMeta(fmt: MetaFormat) {
   const d = store.detail
   if (!d || metaBusy.value) return
+  // 目标文件已存在：别静默覆盖用户手写的 meta
+  if (d.files.some((f) => f.name === fmt.fileName)) {
+    metaOpen.value = false
+    confirmThen(
+      `「${fmt.fileName}」已存在`,
+      '继续生成会覆盖现有内容（包括你手改过的字段）。',
+      '覆盖生成',
+      () => void doAddMeta(fmt)
+    )
+    return
+  }
+  await doAddMeta(fmt)
+}
+
+async function doAddMeta(fmt: MetaFormat) {
+  const d = store.detail
+  if (!d || metaBusy.value) return
   metaBusy.value = true
   try {
     const data = await buildMeta(fmt)
@@ -868,7 +887,7 @@ async function leaveEditor() {
           <span class="spacer" />
           <CloseButton @close="metaOpen = false" />
         </div>
-        <p class="meta-sub">按所选 Agent 的格式写入技能根目录；同名文件会被覆盖。</p>
+        <p class="meta-sub">按所选 Agent 的格式写入技能根目录；同名文件已存在时会先确认再覆盖。</p>
         <div class="meta-list">
           <button
             v-for="fmt in META_FORMATS"

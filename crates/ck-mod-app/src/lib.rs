@@ -574,8 +574,17 @@ impl AppHandle {
                 if dup {
                     skipped += 1;
                 } else {
-                    // 公共开始菜单（ProgramData）来的就是 Windows 自带的「系统应用」
-                    let is_system = path.to_lowercase().contains("\\programdata\\") as i64;
+                    // 「系统应用」看 exe 落在哪，而不是快捷方式在哪：
+                    // System32 里的 powershell 挂在用户开始菜单下，按旧判据会被算成用户应用。
+                    // 系统 = exe 在 %SystemRoot% 下，或快捷方式来自公共开始菜单（ProgramData）。
+                    let target_lc = target.to_lowercase().replace('/', "\\");
+                    let path_lc = path.to_lowercase().replace('/', "\\");
+                    let sysroot = std::env::var("SystemRoot")
+                        .unwrap_or_else(|_| "C:\\Windows".to_string())
+                        .to_lowercase()
+                        .replace('/', "\\");
+                    let is_system = (target_lc.starts_with(&format!("{sysroot}\\"))
+                        || path_lc.contains("\\programdata\\")) as i64;
                     handle.db.with_conn(|conn| {
                         conn.execute(
                             "INSERT INTO app_items (name, path, target_path, is_system) VALUES (?1, ?2, ?3, ?4)",

@@ -615,8 +615,11 @@ watch(
           >
             <span v-if="selecting" class="cbx" :class="{ on: checked.includes(s.id) }" />
             <div class="skcard-top">
-              <span class="skcard-name">{{ s.name }}</span>
+              <span class="skcard-name">{{ s.displayName || s.name }}</span>
               <span v-if="s.favorite" class="fav-dot">★</span>
+            </div>
+            <div v-if="s.displayName && s.displayName !== s.name" class="skcard-alias">
+              {{ s.name }}
             </div>
             <div class="skcard-desc">{{ s.description || '（无描述）' }}</div>
             <div class="skcard-foot">
@@ -639,7 +642,8 @@ watch(
           <span v-if="selecting" class="cbx small" :class="{ on: checked.includes(s.id) }" />
           <span class="row-text">
             <span class="row-name">
-              {{ s.name }}
+              {{ s.displayName || s.name }}
+              <span v-if="s.displayName && s.displayName !== s.name" class="row-alias">{{ s.name }}</span>
               <span v-if="s.installCount > 1" class="installs-badge">{{ s.installCount }} 处安装</span>
             </span>
             <span class="row-desc">{{ s.description || '（无描述）' }}</span>
@@ -662,7 +666,10 @@ watch(
       <!-- 详情 ≥400（S-02 四 tab） -->
       <aside v-if="selected" class="inspector">
         <div class="insp-head">
-          <h2>{{ selected.name }}</h2>
+          <h2>{{ selected.displayName || selected.name }}</h2>
+          <span v-if="selected.displayName && selected.displayName !== selected.name" class="detail-alias">
+            {{ selected.name }}
+          </span>
           <span class="spacer" />
           <button
             class="star"
@@ -1182,6 +1189,26 @@ watch(
   color: #de8b2e;
   font-size: 11px;
   flex: none;
+}
+.skcard-alias {
+  margin-top: -2px;
+  font-size: 10px;
+  color: var(--ck-on-surface-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.row-alias {
+  margin-left: 6px;
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--ck-on-surface-3);
+}
+.detail-alias {
+  margin-left: 8px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--ck-on-surface-3);
 }
 .skcard-desc {
   flex: 1;

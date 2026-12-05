@@ -9,6 +9,8 @@ export interface ToastItem {
 export interface ProgressItem {
   id: number
   title: string
+  /** 当前正在处理的名字（扫描应用/技能时显示「正在添加：xxx」） */
+  subtitle?: string
   done: number
   total: number
 }

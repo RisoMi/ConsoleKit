@@ -26,6 +26,8 @@ export interface IndexRow {
   favorite: boolean
   syncedFrom: string | null
   category: string
+  /** SKILL.md frontmatter 的 display_name：有就优先展示，name 退为辅助 */
+  displayName: string
 }
 
 export interface SkillMark {
@@ -77,10 +79,10 @@ const DEMO_SOURCES: SourceRow[] = [
 ]
 
 const DEMO_SKILLS: Array<IndexRow & { content: string }> = [
-  { id: 'sk-1', name: '周报生成', sourceId: 'src-demo-3', dir: '', description: '从工作日志生成结构化周报', version: '1.2', updatedAt: Date.now() - 86400e3, favorite: true, syncedFrom: null, category: '写作', content: '# 周报生成\n\n从工作日志生成周报。' },
-  { id: 'sk-2', name: '周报生成', sourceId: 'src-demo-1', dir: '', description: '从工作日志生成结构化周报', version: '1.1', updatedAt: Date.now() - 2 * 86400e3, favorite: false, syncedFrom: 'src-demo-3', category: '写作', content: '# 周报生成\n\n（同步副本）' },
-  { id: 'sk-3', name: 'SQL 审查', sourceId: 'src-demo-1', dir: '', description: '检查 SQL 注入与慢查询', version: '0.9', updatedAt: Date.now() - 3 * 86400e3, favorite: false, syncedFrom: null, category: '开发', content: '# SQL 审查' },
-  { id: 'sk-4', name: '会议纪要', sourceId: 'src-demo-2', dir: '', description: '录音转写并提炼行动项', version: null, updatedAt: Date.now() - 5 * 86400e3, favorite: false, syncedFrom: null, category: '未分类', content: '# 会议纪要' },
+  { id: 'sk-1', name: '周报生成', sourceId: 'src-demo-3', dir: '', description: '从工作日志生成结构化周报', version: '1.2', updatedAt: Date.now() - 86400e3, favorite: true, syncedFrom: null, category: '写作', displayName: '周报生成器', content: '# 周报生成\n\n从工作日志生成周报。' },
+  { id: 'sk-2', name: '周报生成', sourceId: 'src-demo-1', dir: '', description: '从工作日志生成结构化周报', version: '1.1', updatedAt: Date.now() - 2 * 86400e3, favorite: false, syncedFrom: 'src-demo-3', category: '写作', displayName: '周报生成器', content: '# 周报生成\n\n（同步副本）' },
+  { id: 'sk-3', name: 'SQL 审查', sourceId: 'src-demo-1', dir: '', description: '检查 SQL 注入与慢查询', version: '0.9', updatedAt: Date.now() - 3 * 86400e3, favorite: false, syncedFrom: null, category: '开发', displayName: '', content: '# SQL 审查' },
+  { id: 'sk-4', name: '会议纪要', sourceId: 'src-demo-2', dir: '', description: '录音转写并提炼行动项', version: null, updatedAt: Date.now() - 5 * 86400e3, favorite: false, syncedFrom: null, category: '未分类', displayName: '', content: '# 会议纪要' },
 ]
 
 let subscribed = false
@@ -141,6 +143,7 @@ export const useSkillStore = defineStore('skill', {
         const markIds = items.flatMap((i) => state.markLinks[i.id] ?? [])
         list.push({
           ...primary,
+          displayName: primary.displayName || items.find((i) => i.displayName)?.displayName || '',
           installCount: items.length,
           installIds: items.map((i) => i.id),
           markIds: [...new Set(markIds)],
@@ -325,7 +328,14 @@ export const useSkillStore = defineStore('skill', {
 
     async scan(roots?: string[]) {
       if (DEMO) return
-      await ipc('skill', 'scan', roots ? { roots } : {})
+      // 先给一个「准备中」的进度：从点击到首个事件之间可能好几秒，否则看着像卡死
+      this.scanProgress = { done: 0, total: 1, root: '正在收集技能目录…', skills: 0 }
+      try {
+        await ipc('skill', 'scan', roots ? { roots } : {})
+      } catch (e) {
+        this.scanProgress = null
+        throw e
+      }
     },
 
     /** 同步：targetId 缺省 = 所有未安装且可写来源（brief S-01 一键同步） */

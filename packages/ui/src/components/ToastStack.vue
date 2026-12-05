@@ -53,6 +53,7 @@ defineExpose({ pushToast, upsertProgress, finishProgress })
             <span class="p-title">{{ p.title }}</span>
             <span class="p-count">{{ p.done }} / {{ p.total }}</span>
           </div>
+          <div v-if="p.subtitle" class="p-sub">{{ p.subtitle }}</div>
           <div class="p-track">
             <div class="p-bar" :style="{ width: `${(p.done / Math.max(p.total, 1)) * 100}%` }" />
           </div>
@@ -112,6 +113,14 @@ defineExpose({ pushToast, upsertProgress, finishProgress })
   font-size: 12px;
   font-weight: 500;
   color: var(--ck-on-surface);
+}
+.p-sub {
+  margin: 2px 0 4px;
+  font-size: 10px;
+  color: var(--ck-on-surface-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .p-count {
   font-size: 11px;

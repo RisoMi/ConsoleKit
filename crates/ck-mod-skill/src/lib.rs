@@ -138,9 +138,10 @@ fn parse_loose_json(text: &str) -> Option<serde_json::Value> {
 }
 
 /// SKILL.md frontmatter：只取 name / description（显示名的兜底链）
-fn parse_frontmatter(content: &str) -> (Option<String>, Option<String>) {
+fn parse_frontmatter(content: &str) -> (Option<String>, Option<String>, Option<String>) {
     let mut name = None;
     let mut desc = None;
+    let mut display = None;
     let mut inside = false;
     for (index, line) in content.lines().enumerate() {
         let trimmed = line.trim();
@@ -157,13 +158,16 @@ fn parse_frontmatter(content: &str) -> (Option<String>, Option<String>) {
             }
             continue;
         }
-        if let Some(v) = trimmed.strip_prefix("name:") {
+        // display_name 先判：name: 是它的前缀，顺序反了会永远取不到
+        if let Some(v) = trimmed.strip_prefix("display_name:") {
+            display = Some(v.trim().trim_matches(['"', '\'']).to_string());
+        } else if let Some(v) = trimmed.strip_prefix("name:") {
             name = Some(v.trim().trim_matches(['"', '\'']).to_string());
         } else if let Some(v) = trimmed.strip_prefix("description:") {
             desc = Some(v.trim().trim_matches(['"', '\'']).to_string());
         }
     }
-    (name, desc)
+    (name, desc, display)
 }
 
 fn read_meta(dir: &Path) -> Option<(String, serde_json::Value)> {
@@ -336,7 +340,7 @@ fn walk(base: &Path, dir: &Path, depth: usize, out: &mut Vec<ScannedSkill>) {
             }
             let Ok(content) = std::fs::read_to_string(&p) else { continue };
             let dir = p.parent().unwrap_or(base).to_path_buf();
-            let (fm_name, fm_desc) = parse_frontmatter(&content);
+            let (fm_name, fm_desc, fm_display) = parse_frontmatter(&content);
             let folder = dir.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
             let name = fm_name.clone().unwrap_or_else(|| folder.clone());
             let (files, dirs) = collect_files(&dir);
@@ -351,7 +355,7 @@ fn walk(base: &Path, dir: &Path, depth: usize, out: &mut Vec<ScannedSkill>) {
                 .map(|d| d.as_millis() as i64)
                 .unwrap_or(0);
             out.push(ScannedSkill {
-                display_name: fm_name,
+                display_name: fm_display,
                 description: fm_desc.unwrap_or_default(),
                 name,
                 dir: dir.to_string_lossy().to_string(),
@@ -438,6 +442,7 @@ struct IndexRow {
     favorite: bool,
     synced_from: Option<String>,
     category: String,
+    display_name: String,
 }
 
 
@@ -604,7 +609,7 @@ impl SkillHandle {
         let local_source = self.ensure_local_source().ok();
         let sources: Vec<SourceRow> = self.db.with_conn(|conn| {
             let mut stmt = conn
-                .prepare("SELECT id, name, path, color, readonly, enabled FROM skill_sources ORDER BY name")
+                .prepare("SELECT id, name, path, color, readonly, enabled FROM skill_sources ORDER BY CASE WHEN id='local' THEN 0 ELSE 1 END, name")
                 .map_err(|e| KernelError::Db(e.to_string()))?;
             let rows = stmt
                 .query_map([], |row| {
@@ -624,7 +629,7 @@ impl SkillHandle {
         let skills: Vec<IndexRow> = self.db.with_conn(|conn| {
             let mut stmt = conn
                 .prepare(
-                    "SELECT id, name, source_id, dir, COALESCE(description,''), version, updated_at, favorite, synced_from, COALESCE(category,'未分类')
+                    "SELECT id, name, source_id, dir, COALESCE(description,''), version, updated_at, favorite, synced_from, COALESCE(category,'未分类'), COALESCE(display_name,'')
                      FROM skill_index ORDER BY updated_at DESC",
                 )
                 .map_err(|e| KernelError::Db(e.to_string()))?;
@@ -641,6 +646,7 @@ impl SkillHandle {
                         favorite: row.get::<_, i64>(7)? != 0,
                         synced_from: row.get(8)?,
                         category: row.get(9)?,
+                        display_name: row.get(10)?,
                     })
                 })
                 .map_err(|e| KernelError::Db(e.to_string()))?;
@@ -706,11 +712,12 @@ impl SkillHandle {
             Option<String>,
             Option<i64>,
             Option<String>,
+            String,
         );
         let row: DetailRow =
             self.db.with_conn(|conn| {
                 conn.query_row(
-                    "SELECT name, dir, COALESCE(description,''), version, content, updated_at, synced_from
+                    "SELECT name, dir, COALESCE(description,''), version, content, updated_at, synced_from, COALESCE(display_name,'')
                      FROM skill_index WHERE id=?1",
                     [id],
                     |r| {
@@ -722,6 +729,7 @@ impl SkillHandle {
                             r.get(4)?,
                             r.get(5)?,
                             r.get(6)?,
+                            r.get(7)?,
                         ))
                     },
                 )
@@ -733,6 +741,7 @@ impl SkillHandle {
         Ok(serde_json::json!({
             "id": id, "name": row.0, "dir": row.1, "description": row.2,
             "version": row.3, "content": row.4, "updatedAt": row.5, "syncedFrom": row.6,
+            "displayName": row.7,
             "files": files, "dirs": dirs, "meta": meta,
         }))
     }
@@ -857,8 +866,8 @@ impl SkillHandle {
                             .map(|s| s.to_string())
                             .unwrap_or_else(|| "未分类".into());
                         conn.execute(
-                            "INSERT INTO skill_index (id, name, source_id, dir, description, version, updated_at, favorite, synced_from, content, meta, category)
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9, ?10, ?11)",
+                            "INSERT INTO skill_index (id, name, source_id, dir, description, version, updated_at, favorite, synced_from, content, meta, category, display_name)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9, ?10, ?11, ?12)",
                             rusqlite::params![
                                 old_id,
                                 sc.name,
@@ -871,6 +880,7 @@ impl SkillHandle {
                                 sc.content,
                                 sc.meta.as_ref().map(|m| m.to_string()),
                                 category,
+                                sc.display_name,
                             ],
                         )
                         .map_err(|e| KernelError::Db(e.to_string()))?;
@@ -955,7 +965,7 @@ impl SkillHandle {
         let targets: Vec<SourceRow> = {
             let all: Vec<SourceRow> = self.db.with_conn(|conn| {
                 let mut stmt = conn
-                    .prepare("SELECT id, name, path, color, readonly, enabled FROM skill_sources WHERE enabled=1")
+                    .prepare("SELECT id, name, path, color, readonly, enabled FROM skill_sources WHERE enabled=1 ORDER BY CASE WHEN id='local' THEN 0 ELSE 1 END, name")
                     .map_err(|e| KernelError::Db(e.to_string()))?;
                 let rows = stmt
                     .query_map([], |row| {
@@ -1212,7 +1222,7 @@ impl SkillHandle {
                 let mut content = String::new();
                 std::io::Read::read_to_string(&mut f, &mut content)
                     .map_err(|e| KernelError::Module(e.to_string()))?;
-                let (fm_name, fm_desc) = parse_frontmatter(&content);
+                let (fm_name, fm_desc, _fm_display) = parse_frontmatter(&content);
                 skill_md = Some((
                     fm_name.unwrap_or_default(),
                     fm_desc.unwrap_or_default(),
@@ -1270,7 +1280,7 @@ impl SkillHandle {
                     .map_err(|e| KernelError::Module(e.to_string()))?;
                 let base = name.trim_end_matches("SKILL.md").trim_end_matches('/').to_string();
                 prefix = Some(base);
-                let (fm_name, fm_desc) = parse_frontmatter(&content);
+                let (fm_name, fm_desc, _fm_display) = parse_frontmatter(&content);
                 skill_md = Some((
                     fm_name.unwrap_or_default(),
                     content,
@@ -1343,7 +1353,7 @@ impl SkillHandle {
         }
         std::fs::write(dest.join("SKILL.md"), &content)
             .map_err(|e| KernelError::Module(format!("写入失败：{e}")))?;
-        let (_fm_name, fm_desc) = parse_frontmatter(&content);
+        let (_fm_name, fm_desc, _fm_display) = parse_frontmatter(&content);
         let desc = fm_desc.unwrap_or_default();
 
         // 索引：已存在则更新内容，否则新建
@@ -2038,6 +2048,8 @@ const MIGRATIONS: &[(i64, &str)] = &[(1,
         reason TEXT,
         at INTEGER
     );"),
+    // v10：SKILL.md frontmatter 的 display_name（展示名），name 退为辅助
+    (10, "ALTER TABLE skill_index ADD COLUMN display_name TEXT;"),
     // 标记系统（S3）：自定义标记（名称 + 颜色）与技能多对多关联
     (
         9,

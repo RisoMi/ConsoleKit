@@ -168,6 +168,7 @@ watch(
     scanProgressId = toasts.value?.upsertProgress({
       id: scanProgressId ?? undefined,
       title: '扫描本机应用',
+      subtitle: p.name ? `正在添加：${p.name}` : '正在收集快捷方式…',
       done: p.done,
       total: p.total,
     }) ?? scanProgressId
@@ -2577,10 +2578,9 @@ function onAssignChange() {
   gap: 8px;
   cursor: pointer;
   box-shadow: var(--ck-shadow-e1), inset 0 1px 0 rgba(255, 255, 255, 0.16);
-  outline: 2px solid transparent;
-  outline-offset: 2px;
+  /* 不设 outline：切换分类时描边色过渡会闪一下白线，选中态改用抬升 + 提亮表达 */
   transition: transform var(--ck-dur) var(--ck-ease), box-shadow var(--ck-dur) var(--ck-ease),
-    outline-color var(--ck-dur) var(--ck-ease);
+    filter var(--ck-dur) var(--ck-ease);
 }
 .cat-card:hover {
   transform: translateY(-2px);
@@ -2592,7 +2592,7 @@ function onAssignChange() {
   box-shadow: var(--ck-shadow-e3), inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
 .cat-card.drop-hover {
-  outline: 2px dashed #fff;
+  box-shadow: 0 0 0 2px #fff, var(--ck-shadow-e2);
   transform: scale(1.06);
 }
 /* 拖拽归类浮层（Teleport 到 body，固定定位跟随光标） */
