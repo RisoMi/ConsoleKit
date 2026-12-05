@@ -56,10 +56,10 @@ impl RunRegistry {
 
 // ---------------- 数据模型 ----------------
 
-#[derive(Debug, Serialize)]
 /// fetch_item 的返回：name / body / workdir / shell / envProfileId / terminal
 type ItemTuple = (String, String, String, String, Option<i64>, String);
 
+#[derive(Debug, Serialize)]
 struct CommandRow {
     id: i64,
     name: String,
