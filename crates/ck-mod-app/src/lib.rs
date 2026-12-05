@@ -1441,10 +1441,23 @@ mod tests {
     }
 
     /// shellexpand_home：~ 展开
+    ///
+    /// 断言写的是 Windows 语义（USERPROFILE + 反斜杠分隔），macOS 上必然不等；
+    /// 跨平台只保证「~ 会被换掉」这一条由下面的非 windows 分支覆盖。
+    #[cfg(windows)]
     #[test]
     fn tilde_expansion() {
         std::env::set_var("USERPROFILE", "C:\\Users\\demo");
         assert_eq!(shellexpand_home("~/Tools/x.exe"), "C:\\Users\\demo\\Tools/x.exe");
+        assert_eq!(shellexpand_home("/usr/bin"), "/usr/bin");
+    }
+
+    /// 非 Windows：~ 至少要被换掉（具体换成什么由平台 HOME 决定）
+    #[cfg(not(windows))]
+    #[test]
+    fn tilde_expansion_non_windows() {
+        let out = shellexpand_home("~/Tools/x");
+        assert!(!out.starts_with('~'), "~ 应被展开，实际：{out}");
         assert_eq!(shellexpand_home("/usr/bin"), "/usr/bin");
     }
 
@@ -1544,6 +1557,10 @@ mod tests {
     }
 
     /// M2 扫描本机：自定义目录注入 + 去重入库 + 进度事件
+    ///
+    /// 夹具是 Windows 的 .lnk 快捷方式，mac 上不会被当成可执行入口（走 .app），
+    /// 所以只在 Windows 跑。mac 侧的可执行入口识别由 pe_icon 的 mac 测试兜。
+    #[cfg(windows)]
     #[test]
     fn scan_custom_dirs() {
         let (db, bus, registry) = setup();
