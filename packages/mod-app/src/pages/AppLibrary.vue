@@ -23,10 +23,11 @@ const query = ref('')
 /** A1 图标尺寸三档（参考 AppMgr 的 --icon-size 方案），localStorage 持久化 */
 type IconSize = 'sm' | 'md' | 'lg'
 // px 值写进 label，用户能看出对应 Windows 哪一档（小 32 = 任务栏/平铺，中 48 = 中图标）
+// 三档都取 Windows / ICO 原生尺寸：24（任务栏）、32（平铺，默认）、48（中图标 / 桌面）
 const ICON_SIZES: Array<{ id: IconSize; label: string; px: number }> = [
-  { id: 'sm', label: '小', px: 32 },
-  { id: 'md', label: '中', px: 48 },
-  { id: 'lg', label: '大', px: 64 },
+  { id: 'sm', label: '小', px: 24 },
+  { id: 'md', label: '中', px: 32 },
+  { id: 'lg', label: '大', px: 48 },
 ]
 const iconSize = ref<IconSize>((localStorage.getItem('ck.app.iconSize') as IconSize) || 'md')
 function setIconSize(v: IconSize) {
@@ -1644,14 +1645,18 @@ function onAssignChange() {
 
 /* 图标网格 */
 .grid {
-  /* A1 图标尺寸三档：所有派生量都挂在同一个元素上（AppMgr 的教训）
-     Windows 风格：默认图标 48，行高 = 图标 + 名称 + 呼吸 */
-  --icon-size: 48px;
-  --card-row: 112px;
+  /* A1 图标三档 —— 全部取 Windows 与 ICO 共同存在的原生尺寸，
+     任何一档都不会出现「把源图放大 1.x 倍」这种二次采样：
+       24 = 任务栏图标 / ICO 常见档   ← 小
+       32 = 平铺、开始菜单磁贴（默认） ← 中
+       48 = 中图标 / 桌面默认          ← 大
+     所有派生量必须挂在同一个元素上（AppMgr 的教训，写 :root 会取不到覆盖值）。 */
+  --icon-size: 32px;
+  --card-row: calc(var(--icon-size) + 64px);
+  --card-col: calc(var(--icon-size) + 64px);
   display: grid;
-  /* 等宽图标格：minmax(0,1fr) 压掉 auto 下限，长应用名不再把某列撑宽；
-     列宽下限放宽到 112，配合 8px 间距，图标与名称之间有呼吸感 */
-  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  /* 等宽图标格：minmax(0,1fr) 压掉 auto 下限，长应用名不再把某列撑宽 */
+  grid-template-columns: repeat(auto-fill, minmax(var(--card-col), 1fr));
   grid-auto-rows: var(--card-row);
   gap: 8px;
   overflow-x: hidden;
@@ -1660,14 +1665,10 @@ function onAssignChange() {
   flex: 1;
 }
 .grid[data-icon-size='sm'] {
-  /* 32 = Windows「平铺 / 任务栏」的档位；原来写 28 是凭感觉定的，非 OS 值。
-     也是源图常见的 32×32 天生 1:1 的档位，老程序在这一档最锐。 */
-  --icon-size: 32px;
-  --card-row: 92px;
+  --icon-size: 24px;
 }
 .grid[data-icon-size='lg'] {
-  --icon-size: 64px;
-  --card-row: 136px;
+  --icon-size: 48px;
 }
 /* Windows 效果：无卡片底，只有图标 + 名称；悬浮出现淡圆角高亮 */
 .card {
