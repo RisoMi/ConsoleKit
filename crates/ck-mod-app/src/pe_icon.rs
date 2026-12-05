@@ -6,7 +6,9 @@
 //!   2) GDI 兜底——仅对非 .lnk 的真实文件（脚本 / 无图标资源的程序）用 SHGetFileInfoW。
 //!      对 .lnk 一律不走 GDI：SHGetFileInfoW 会给快捷方式叠箭头（用户看到的"小箭头"根因）。
 //!
-//! macOS / linux 前端回落到首字母色块。
+//! macOS：读 .app 的 Info.plist → CFBundleIconFile → Contents/Resources/*.icns，
+//! 用系统自带的 sips 转 PNG（icns 没有稳定的纯 Rust 解码器，sips 是 macOS 标配）。
+//! linux 仍回落到首字母色块。
 
 use std::path::Path;
 
@@ -161,9 +163,93 @@ unsafe fn hicon_to_png(
     image::save_buffer(out_path, img.as_raw(), w, h, image::ColorType::Rgba8).ok()
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn extract_png(exe_path: &Path, out_path: &Path) -> Option<()> {
+    mac_icon::extract(exe_path, out_path)
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
 pub fn extract_png(_exe_path: &Path, _out_path: &Path) -> Option<()> {
     None
+}
+
+/// macOS：.app 的图标在 `Contents/Resources/*.icns`。
+///
+/// 不用第三方 crate：icns 容器里混着 PNG / JPEG2000 / RLE 多种编码，
+/// 纯 Rust 解码要处理一堆变体；而 `sips` 是每台 macOS 都有的系统工具，
+/// 一行就能转成 PNG，还能顺手把 512 以上的大图收下来。
+#[cfg(target_os = "macos")]
+mod mac_icon {
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    pub fn extract(app: &Path, out_path: &Path) -> Option<()> {
+        // 传进来的可能是 .app 本身，也可能被解析成了里面的可执行文件
+        let bundle = if app.extension().and_then(|e| e.to_str()) == Some("app") {
+            app.to_path_buf()
+        } else {
+            app.ancestors()
+                .find(|p| p.extension().and_then(|e| e.to_str()) == Some("app"))?
+                .to_path_buf()
+        };
+        let res = bundle.join("Contents/Resources");
+        let icns = plist_icon(&bundle).filter(|p| p.is_file()).or_else(|| first_icns(&res))?;
+
+        // sips 直接写成目标 PNG：先按格式转，再限最长边 512（48px 位 × 3 倍屏也用不完）
+        let status = Command::new("/usr/bin/sips")
+            .args(["-s", "format", "png", "-Z", "512"])
+            .arg(&icns)
+            .arg("--out")
+            .arg(out_path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .ok()?;
+        if !status.success() {
+            return None;
+        }
+        match std::fs::metadata(out_path) {
+            Ok(m) if m.len() > 0 => Some(()),
+            _ => None,
+        }
+    }
+
+    /// Info.plist 里 CFBundleIconFile 指向的文件名（可能不带 .icns）
+    fn plist_icon(bundle: &Path) -> Option<PathBuf> {
+        let text = std::fs::read_to_string(bundle.join("Contents/Info.plist")).ok()?;
+        // 二进制 plist 读成文本会是乱码，这时交给 first_icns 兜底
+        let after = text.split("<key>CFBundleIconFile</key>").nth(1)?;
+        let raw = after.split("<string>").nth(1)?.split("</string>").next()?.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let name = if raw.ends_with(".icns") {
+            raw.to_string()
+        } else {
+            format!("{raw}.icns")
+        };
+        Some(bundle.join("Contents/Resources").join(name))
+    }
+
+    /// 兜底：Resources 里第一个 .icns（多数 app 只有一个主图标）
+    fn first_icns(res: &Path) -> Option<PathBuf> {
+        let mut hits: Vec<PathBuf> = std::fs::read_dir(res)
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("icns"))
+            .collect();
+        // 名字里带 app/icon 的优先（有些 Electron 包会塞一堆 SDK 图标）
+        hits.sort_by_key(|p| {
+            let n = p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+            if n.contains("appicon") || n == "app.icns" || n.contains("icon") {
+                0
+            } else {
+                1
+            }
+        });
+        hits.into_iter().next()
+    }
 }
 
 /// Windows：纯 Rust 解析 PE 资源目录。
@@ -384,5 +470,39 @@ mod pe_png {
             ico.extend_from_slice(blob);
         }
         Some(IconBytes::Ico(ico))
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    /// 真机验证：从系统 App 的 .icns 转出 PNG（sips 路线）
+    #[test]
+    fn mac_extracts_png_from_system_app() {
+        let app = Path::new("/System/Applications/Calculator.app");
+        if !app.exists() {
+            return; // 精简系统 / CI 镜像可能没有，跳过
+        }
+        let out = std::env::temp_dir().join(format!("ck-mac-icon-{}.png", std::process::id()));
+        let _ = std::fs::remove_file(&out);
+        assert!(extract_png(app, &out).is_some(), "应能从 .app 抽到图标");
+        let bytes = std::fs::read(&out).unwrap();
+        assert!(bytes.len() > 1000, "PNG 不该是空壳");
+        assert_eq!(&bytes[1..4], b"PNG", "应为 PNG 文件头");
+        let _ = std::fs::remove_file(&out);
+    }
+
+    /// 传进去的是 .app 里的可执行文件时，也要能往上找到 bundle
+    #[test]
+    fn mac_resolves_bundle_from_inner_binary() {
+        let bin = Path::new("/System/Applications/Calculator.app/Contents/MacOS/Calculator");
+        if !bin.exists() {
+            return;
+        }
+        let out = std::env::temp_dir().join(format!("ck-mac-icon2-{}.png", std::process::id()));
+        let _ = std::fs::remove_file(&out);
+        assert!(extract_png(bin, &out).is_some());
+        let _ = std::fs::remove_file(&out);
     }
 }

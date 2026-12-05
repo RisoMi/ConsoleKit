@@ -234,7 +234,12 @@ fn shell_pick_dir(app: tauri::AppHandle, title: String) -> Result<Option<String>
 #[tauri::command]
 fn shell_reveal(path: String) -> Result<(), String> {
     if cfg!(target_os = "macos") {
-        std::process::Command::new("open").arg(&path).spawn().map_err(|e| e.to_string())?;
+        // macOS 的「在 Finder 中显示」是 `open -R`（reveal）。
+        // 只写 `open` 会直接把目标打开——点「打开所在位置」变成启动那个应用。
+        std::process::Command::new("open")
+            .args(["-R", &path])
+            .spawn()
+            .map_err(|e| e.to_string())?;
     } else if cfg!(windows) {
         std::process::Command::new("explorer").arg(&path).spawn().map_err(|e| e.to_string())?;
     } else {
@@ -275,19 +280,32 @@ fn main() {
             let handle = app.handle().clone();
 
             // kernel 三件套先于模块存在（模块构造需要句柄）
-            // 便携版语义（Lei 定稿）：数据目录跟随 exe（exe_dir/data），
+            //
+            // Windows 走便携版语义（Lei 定稿）：数据目录跟随 exe（exe_dir/data），
             // 整个文件夹拷走 = 设置、索引、备份、回收站全部跟着走。
-            // exe 路径不可得时（理论不发生）才回退系统数据目录。
-            let data_dir = match std::env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-            {
-                Some(exe_dir) => {
-                    let d = exe_dir.join("data");
-                    std::fs::create_dir_all(&d)?;
-                    d
+            //
+            // macOS 必须走系统数据目录，理由三条（都实测过）：
+            //   ① 写在 .app 里（Contents/MacOS/data）会往已签名的 bundle 里加文件，
+            //      codesign 直接报 "a sealed resource is missing or invalid: file added"，
+            //      签名一破，Gatekeeper 的态度就从「未验证开发者」变成「已损坏」；
+            //   ② /Applications 对普通用户不一定可写，首次启动直接失败；
+            //   ③ 拖新版覆盖安装时，旧数据跟着旧 bundle 一起消失。
+            let data_dir = if cfg!(target_os = "macos") {
+                let d = handle.path().app_data_dir()?;
+                std::fs::create_dir_all(&d)?;
+                d
+            } else {
+                match std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+                {
+                    Some(exe_dir) => {
+                        let d = exe_dir.join("data");
+                        std::fs::create_dir_all(&d)?;
+                        d
+                    }
+                    None => handle.path().app_data_dir()?,
                 }
-                None => handle.path().app_data_dir()?,
             };
             std::fs::create_dir_all(&data_dir)?;
             let db = Arc::new(KernelDb::open(&data_dir.join("consolekit.db"))?);
@@ -357,18 +375,45 @@ fn main() {
             }
 
             // X-01「应用菜单」：mac 应用菜单栏（Windows 无系统菜单语义，跳过）
+            //
+            // 这段只在 cfg(macos) 下编译，Windows CI 永远跑不到它 —— 之前写成
+            // `.about(None)?` 一直没被发现（Tauri v2 的 submenu builder 这些方法返回 Self，
+            // 加 `?` 会被当成 Try 而推到 `!`，报错是"method not found on !"很误导）。
+            // 另外必须给「编辑」菜单，否则 mac 上输入框里的 ⌘C/⌘V/⌘Z 不在菜单项里，
+            // WebView 拿不到这些快捷键（Windows 走系统消息，没有这个问题）。
             #[cfg(target_os = "macos")]
             {
-                use tauri::menu::SubmenuBuilder;
-                let submenu = SubmenuBuilder::new(app, "ConsoleKit")
-                    .about(None)?
+                use tauri::menu::{MenuBuilder, SubmenuBuilder};
+                let app_menu = SubmenuBuilder::new(app, "ConsoleKit")
+                    .about(None)
                     .separator()
-                    .services()?
+                    .services()
                     .separator()
-                    .hide()?
-                    .quit()?
+                    .hide()
+                    .hide_others()
+                    .show_all()
+                    .separator()
+                    .quit()
                     .build()?;
-                app.set_menu(submenu)?;
+                let edit_menu = SubmenuBuilder::new(app, "编辑")
+                    .undo()
+                    .redo()
+                    .separator()
+                    .cut()
+                    .copy()
+                    .paste()
+                    .select_all()
+                    .build()?;
+                let window_menu = SubmenuBuilder::new(app, "窗口")
+                    .minimize()
+                    .fullscreen()
+                    .separator()
+                    .close_window()
+                    .build()?;
+                let menu = MenuBuilder::new(app)
+                    .items(&[&app_menu, &edit_menu, &window_menu])
+                    .build()?;
+                app.set_menu(menu)?;
             }
 
             // 注册系统级快捷键（Rust 侧注册，无需前端 capability）

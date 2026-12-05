@@ -38,13 +38,36 @@ extensions/          MV3 扩展（bookmark-bridge：chrome.bookmarks 双向同�
 IPC 命令强制 `domain__action` 前缀；数据表前缀 `app_ / skill_ / cmd_ / bm_`；
 拔掉任一模块（`cargo build --no-default-features` 或注释一行 register）壳照常启动。
 
-## 运行（便携版）
+## 下载与安装
 
-单文件分发，无安装器：
+发版页面：<https://github.com/stonemii/ConsoleKit/releases>（Windows 与 macOS 由同一条 workflow 并行构建）
+
+| 平台 | 产物 | 说明 |
+|---|---|---|
+| Windows | `*_x64-setup.exe` | NSIS 安装器，装到用户目录 |
+| Windows | `*_x64_en-US.msi` | MSI（企业分发 / 静默安装） |
+| Windows | `*_x64-portable.zip` | 便携版，解压即用，数据在旁边的 `data/` |
+| macOS | `*_universal.dmg` | 通用二进制（Intel + Apple Silicon），拖到 Applications |
+
+### Windows 便携版
 
 ```
 ConsoleKit.exe          # 放任意目录，双击即用
 └─ data/                # 首次运行自动生成（索引 / 设置 / 备份 / 回收站都在这里）
 ```
 
-整个文件夹拷到别处 = 完整迁移。构建：`npx @tauri-apps/cli build`，产物在 `target/release/consolekit.exe`。
+整个文件夹拷到别处 = 完整迁移。
+
+### macOS
+
+未签名发行（没有 Apple 开发者证书），首次打开会被 Gatekeeper 拦。任选一种：
+
+1. 在「应用程序」里**右键** ConsoleKit → 打开 → 再点「打开」；
+2. 终端执行 `xattr -dr com.apple.quarantine /Applications/ConsoleKit.app`。
+
+数据位置与 Windows 不同——**不在 .app 里**，在 `~/Library/Application Support/com.risomi.consolekit/`。
+原因：往已签名的 bundle 里写文件会让签名失效（codesign 报 `a sealed resource is missing`），
+Gatekeeper 会把「未验证开发者」升级成「已损坏」；而且覆盖升级时旧数据会被一起丢掉。
+
+应用图标在 macOS 上走 `Contents/Resources/*.icns → sips → PNG`（Windows 走 PE 资源）。
+构建：`pnpm --filter @ck/desktop tauri build`（macOS 加 `--target universal-apple-darwin --bundles app`）。

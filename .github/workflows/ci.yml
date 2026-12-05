@@ -48,3 +48,21 @@ jobs:
 
       - name: Tests (cargo workspace)
         run: cargo test --workspace
+
+  # Windows 上跑不到 macOS 的 cfg 分支（pe_icon 的 None 兜底、open/pty 路径等），
+  # 单独跑一遍 check 防「mac 版构建悄悄坏掉」——不做打包，只要编译过。
+  macos-check:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Cargo check (macOS)
+        run: cargo check --workspace
+
+      # 这台机器上唯一跑得到 mac 分支的测试：.icns → PNG（sips 路线）
+      - name: Cargo test (macOS icon extraction)
+        run: cargo test -p ck-mod-app
